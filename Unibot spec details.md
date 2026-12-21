@@ -61,3 +61,179 @@ Both timestamps are server time. `<now>` updates live; resume recomputed on day/
 - `spread_points = round((Ask − Bid) / SYMBOL_POINT)` from live quotes (`SymbolInfoTick` or `SYMBOL_ASK`/`SYMBOL_BID`). `SYMBOL_SPREAD` = broker value in points; `SYMBOL_SPREAD_FLOAT == true` = floating spread.
 - Refresh every tick; show live spread (points) on HUD.
 - Spread gates (e.g. block entries on abnormal spread) and lot/risk adjustments belong to entry & risk sections (TBD).
+
+## §2 Market State & Pace Detection
+
+Ref: spec file → Fixed Requirements → **Detect Trend**. Used by: Detection Pipeline step 4, Forecast Engine, Self-Configuring Parameters.
+
+Scope: one independent read per traded timeframe (M5 / M15 / M30). Every value below is computed from that timeframe's own closed bars and its own indicator instances only — no cross-timeframe mixing, no higher-timeframe veto. Recompute on each closed bar; never use the forming bar (`shift = 0`).
+
+Output per timeframe: `Direction` (`Up` | `Down` | `Sideways`), `Structure Quality` (`Calm` | `Choppy`), `Pace` (`Slow` | `Fast`), plus diagnostic evidence for logs.
+
+**Governing principle — no voting.** Candle structure is the only authority allowed to set `Up`/`Down`. EMA, KAMA, ADX and MACD-V may only confirm, gate, or downgrade; they never choose a direction. Failed confirmation or insufficient data → `Sideways`, never a forced guess (spec line 42: candle structure drives, indicators confirm).
+
+### 2.1 Direction
+
+Values: `Up` | `Down` | `Sideways`. Closed bars only (`shift >= 1`).
+
+#### 2.1.1 Swing points (shared with §2.2)
+
+- Pivot strength `k = 2` (default). Bar `i` is a **swing high** when `high[i] > high[i−1]`, `high[i] > high[i−2]`, `high[i] > high[i+1]`, `high[i] > high[i+2]`; a **swing low** is the mirror with `low[]` and `<`. Strict inequality: flat tops/bottoms produce no pivot.
+- Evaluate pivots on closed bars only. The newest confirmable pivot is at `shift = 3` (two closed bars on each side).
+- Structure lookback `L = 60` bars (default). Only pivots inside the last `L` closed bars count.
+- Maintain the pivots in chronological order. Collapse consecutive same-type pivots: a newer swing high replaces the previous kept high only when it is higher; a newer swing low replaces the previous kept low only when it is lower. The kept list therefore alternates high/low.
+- From the kept list take the two most recent highs (`H1` older, `H2` newer) and two most recent lows (`L1` older, `L2` newer). Keep the full kept list for §2.2.
+- Noise tolerance: `tol_H = 0.25 × ATR(14)` at `H2`'s bar; `tol_L = 0.25 × ATR(14)` at `L2`'s bar.
+- If fewer than two kept highs or two kept lows exist → `Direction = Sideways` (insufficient structure); continue with §2.2/§2.3.
+
+#### 2.1.2 Structure labels
+
+- Highs: `HH` if `H2 > H1 + tol_H`; `LH` if `H2 < H1 − tol_H`; otherwise `FlatH`.
+- Lows: `HL` if `L2 > L1 + tol_L`; `LL` if `L2 < L1 − tol_L`; otherwise `FlatL`.
+- Candle structure verdict:
+  - `Up` when `HH` and `HL`.
+  - `Down` when `LH` and `LL`.
+  - `Mixed` for every other combination (`HH+LL`, `LH+HL`, any `Flat*`).
+
+**Protected swing & close-based flip rule (mandatory):**
+
+- `Up` structure protects `L2` (the most recent higher low). It is broken only when a closed bar closes below `L2` (`close < L2`); a wick below `L2` does not break it.
+- `Down` structure protects `H2` (the most recent lower high). It is broken only when a closed bar closes above `H2` (`close > H2`); a wick above `H2` does not break it.
+- A flip from `Up` to `Down` is allowed only after a close below the `Up` structure's protected low; a flip from `Down` to `Up` only after a close above the `Down` structure's protected high. Without that close-break, an opposite structure resolves to `Sideways` (log `structure=broken`).
+- The flip lock applies only when a prior valid `Up`/`Down` structure still exists inside the lookback `L`; a fresh first structure needs no prior break.
+- A broken structure is treated as `Mixed` for §2.1.4. It cannot resolve to `Up`/`Down` until a fresh `HH+HL` or `LH+LL` structure forms from new pivots.
+
+#### 2.1.3 Confirmation layer (confirm/gate only — never vote)
+
+**EMA** (`iMA`, `MODE_EMA`, period `50`, `PRICE_CLOSE`) — direction confirmer in all states. Let `atr = ATR(14)[1]` (closed bar):
+
+- `EMA_up` = `close[1] > EMA[1] − 0.5×atr` AND `EMA[1] − EMA[4] > 0.10×atr`.
+- `EMA_down` = `close[1] < EMA[1] + 0.5×atr` AND `EMA[4] − EMA[1] > 0.10×atr`.
+- `EMA_flat` = `|EMA[1] − EMA[4]| ≤ 0.10×atr`.
+- Any other state = neutral (no confirmation).
+- The `0.5×atr` price tolerance allows a normal pullback to the EMA without cancelling an otherwise valid structure; the `0.10×atr` slope threshold separates a sloping EMA from a flat one.
+
+**ADX strength gate** (`iADXWilder`, period `14`):
+
+- `ADX_thr` = 70th percentile of ADX values over the last `200` closed bars (nearest-rank; includes `ADX[1]`). Sort ascending; threshold = value at 1-based rank `ceil(0.70 × 200) = 140` (0-based index 139).
+- If fewer than 200 ADX values are available → `ADX_gate = false` (insufficient; §2.5 publishes the fallback state). Otherwise `ADX_gate = ADX[1] > ADX_thr`.
+- `+DI` / `−DI` are diagnostic only; they never set direction.
+
+**KAMA** (`iAMA`, `ama_period=10`, `fast=2`, `slow=30`, `PRICE_CLOSE`) — Sideways reference only:
+
+- Evaluated only when the resolved Direction is `Sideways`.
+- `KAMA_flat` = `|KAMA[1] − KAMA[4]| ≤ 0.10×ATR(14)[1]`.
+- `KAMA_up` = `KAMA[1] − KAMA[4] > 0.10×ATR(14)[1]`; `KAMA_down` is the mirror.
+- Sideways substate (diagnostic/log only): `Range` when flat; `Transition Up` / `Transition Down` when sloping. It never upgrades `Sideways` to `Up`/`Down`.
+
+#### 2.1.4 Resolution order (first match wins)
+
+1. `ADX_gate == false` → `Sideways` (strength gate).
+2. Structure `Up` AND `EMA_up` → `Up`.
+3. Structure `Down` AND `EMA_down` → `Down`.
+4. Structure `Up`/`Down` but EMA not confirming → `Sideways` (unconfirmed).
+5. Otherwise → `Sideways`.
+
+Log on change: `Dir=<value> | structure=<HH+HL|LH+LL|mixed|broken|insufficient> EMA=<up|down|flat|neutral> ADX=<value>/<threshold> gate=<pass|fail> KAMA=<flat|up|down|n/a>`. KAMA is reported only when `Direction = Sideways`; otherwise `n/a`.
+
+### 2.2 Structure Quality
+
+Values: `Calm` | `Choppy`. ADX is the gate; when the gate passes, candle measures decide; ADX direction (rising/falling) only breaks ties.
+
+#### 2.2.1 Candle measures (closed bars)
+
+- `overlap` — range overlap of the last two completed legs in the trend direction. An **up-leg** runs from a kept swing low to the next kept swing high; a **down-leg** runs from a kept swing high to the next kept swing low. A leg's interval is `[min(price_start, price_end), max(price_start, price_end)]`; its height is `R = |price_start − price_end|`.
+  - Structure `Up`: use the two most recent completed up-legs. With older leg `[aL, aH]` and newer leg `[bL, bH]`: `overlap = max(0, min(aH, bH) − max(aL, bL)) / min(aH − aL, bH − bL)`.
+  - Structure `Down`: use the two most recent completed down-legs, also as `[aL, aH]` (older) and `[bL, bH]` (newer); the same formula applies.
+  - Structure `Sideways`/`Mixed` (and `broken`): compute both pairs when available; `overlap = max(up_overlap, down_overlap)`; if neither pair has two completed legs, not applicable.
+  - `0` = the new leg starts at or beyond the old leg's end (orderly progression); `1` = the new leg sits fully inside the old one (churn).
+- `pullback` — depth of the most recent completed counter-trend leg, as a fraction of the trend leg that preceded it. Scan the kept pivot list:
+  - `Up`: the most recent completed `high → low` leg `H_a → L_b`; the preceding leg is `L_a → H_a`; `pullback = (H_a − L_b) / (H_a − L_a)`.
+  - `Down`: the most recent completed `low → high` leg `L_a → H_b`; the preceding leg is `H_a → L_a`; `pullback = (H_b − L_a) / (H_a − L_a)`.
+  - Clamp to `[0, 1]`. No completed counter-trend leg, or no preceding trend leg → not applicable (skip this measure in the verdict). For `broken`, use the underlying candle structure label (`Up`/`Down`).
+- `ema_crosses` — number of close/EMA side changes over the last `20` closed bars. `side = +1` when `close > EMA`, `−1` when `close < EMA`; a bar with `close == EMA` keeps the previous side. Count changes between consecutive bars (19 comparisons).
+- `body_ratio` — average `|close − open| / (high − low)` over the last `10` closed bars; skip zero-range bars. If all 10 are zero-range → insufficient.
+- Any zero denominator (leg height, prior trend leg, or ATR) → that measure is not applicable; never divide by zero.
+
+#### 2.2.2 Quality verdict
+
+1. `ADX_gate == false` → `Choppy` (no trend strength).
+2. `Choppy` if any: `overlap ≥ 0.60`; `ema_crosses ≥ 3`; `body_ratio ≤ 0.30`; `pullback ≥ 0.70` (when applicable).
+3. `Calm` if all: `overlap ≤ 0.40`; `ema_crosses ≤ 1`; `body_ratio ≥ 0.40`; `pullback ≤ 0.50` (when applicable).
+4. Otherwise → `Calm` when `ADX[1] > ADX[3]`, else `Choppy`.
+
+If no candle measure can be computed → `Choppy`; log `quality=insufficient` and stop. Otherwise apply steps 2–4, ignoring not-applicable measures in steps 2–3.
+
+#### 2.2.3 Rules
+
+- Quality is independent of Direction: a strong trend with deep, overlapping pullbacks is `Choppy`; a strong trend with shallow pullbacks and orderly candles is `Calm`.
+- KAMA and MACD-V are not used in the quality verdict.
+
+### 2.3 Pace
+
+Values: `Slow` | `Fast`. Measures net progress speed normalized by volatility, so one threshold fits every symbol and timeframe.
+
+#### 2.3.1 Primary measure — ATR-normalized speed
+
+- `speed = |close[1] − close[1+N]| / (N × ATR(14)[1])`, default `N = 10` bars.
+- Meaning: fraction of one ATR traveled per bar. `0.10` = one-tenth ATR per bar; `0.50` = half an ATR per bar.
+- If `ATR(14)[1] ≤ 0` → `speed` is unavailable (insufficient).
+- Sign for logs only: positive when progress matches `Direction`, negative against it; `Sideways` uses absolute value.
+
+#### 2.3.2 Confirmation — MACD-V
+
+- `MACD-V = (EMA12[1] − EMA26[1]) / ATR(26)[1] × 100` (EMAs of close, shift 1); optional diagnostic signal = EMA(9) of the MACD-V series (not `iMACD` buffer 1).
+- If `ATR(26)[1] ≤ 0` → MACD-V is unavailable (insufficient).
+- Bands: `|MACD-V| < 50` = momentum inside normal volatility; `|MACD-V| ≥ 50` = outside normal; `|MACD-V| ≥ 150` = overextended.
+- MACD-V confirms pace only; it never sets direction.
+
+#### 2.3.3 Pace verdict
+
+1. `Fast` when `speed ≥ 0.30` AND `|MACD-V| ≥ 50`.
+2. `Slow` when `speed ≤ 0.15` AND `|MACD-V| < 50`.
+3. Otherwise `Fast` when `|MACD-V| ≥ 50`, else `Slow` (MACD-V breaks the mixed case).
+4. Insufficient bars or unavailable measure → `Slow`; log `pace=insufficient`.
+- `0.30` / `0.15` are calibration defaults for the self-configuring layer; not user inputs.
+
+### 2.4 Parameters (baseline defaults)
+
+| Parameter | Default | Used in |
+|---|---|---|
+| Pivot strength `k` | 2 | 2.1.1 |
+| Structure lookback `L` | 60 bars | 2.1.1 |
+| Noise tolerance | 0.25 × ATR(14) | 2.1.1 |
+| EMA | 50, `PRICE_CLOSE` | 2.1.3 |
+| EMA slope window | 3 bars | 2.1.3 |
+| EMA flat threshold | 0.10 × ATR(14) | 2.1.3 |
+| EMA price tolerance | 0.50 × ATR(14) | 2.1.3 |
+| KAMA | 10 / 2 / 30 | 2.1.3 |
+| KAMA flat threshold | 0.10 × ATR(14) | 2.1.3 |
+| ADX | Wilder 14 | 2.1.3 |
+| ADX percentile | 70th over 200 bars | 2.1.3 |
+| Overlap calm / choppy | ≤ 0.40 / ≥ 0.60 | 2.2.2 |
+| Pullback calm / choppy | ≤ 0.50 / ≥ 0.70 | 2.2.2 |
+| EMA crosses calm / choppy | ≤ 1 / ≥ 3 | 2.2.2 |
+| Body ratio calm / choppy | ≥ 0.40 / ≤ 0.30 | 2.2.2 |
+| Pace window `N` | 10 bars | 2.3.1 |
+| Pace fast / slow | ≥ 0.30 / ≤ 0.15 | 2.3.3 |
+| MACD-V | 12 / 26 / 9, ATR(26) | 2.3.2 |
+| MACD-V bands | ±50, ±150 | 2.3.2 |
+
+The self-configuring parameter layer may override these per symbol type and timeframe later; the rules and thresholds above are the build/test baseline.
+
+### 2.5 Refresh, state & logging
+
+- Recompute all three values on every closed bar of the chart timeframe; cache the last result per timeframe.
+- Before enough history exists (`max(60, 200 + 14) = 214` closed bars), publish `Sideways` / `Choppy` / `Slow` with `insufficient data` in the log.
+- Log only on change, one line: `TF=M5 Dir=Up Quality=Calm Pace=Fast | structure=HH+HL EMA=up ADX=31.2/27.8 KAMA=n/a | overlap=0.22 pullback=0.38 body=0.52 crosses=1 speed=0.41 MACDV=+72`.
+- HUD (when the panel exists): show the chart timeframe's three values only, e.g. `Trend: Up | Calm | Fast`.
+
+### 2.6 Timeframe isolation (mandatory)
+
+- Each timeframe computes §2 from its own bars and its own indicator handles (`iMA`, `iAMA`, `iADXWilder`, `iATR`, and `iMACD` or two `iMA` handles for MACD-V, created with that timeframe's period in `OnInit()` and released in `OnDeinit()`). No shared direction, no higher-timeframe veto, no lower-timeframe early read.
+- The same rules apply on M5, M15 and M30. Parameter values may later be scaled by the self-configuring layer, but the rule set above is the baseline.
+- Any future cross-timeframe display is context only and must never change that timeframe's `Up`/`Down`/`Sideways` result.
+
+### 2.7 Boundaries
+
+§2 defines direction, structure quality and pace only. It does not place orders, forecast targets, choose entry/SL/TP, or size lots — those belong to later sections.

@@ -74,3 +74,16 @@ Hull MA, McGinley, T3, ALMA	❌ custom code needed
 MACD-V, Choppiness, Efficiency Ratio, Aroon, Vortex	❌ custom code needed
 
 This is the practical filter: the best modern upgrades that are free and native are KAMA and FRAMA. Everything else costs custom code and testing — and per the evidence, most of it doesn't earn that cost.
+Agreed. same method on every timeframe, but each timeframe observes only its own candles. 
+Agreed. for direction : 1. Candles = the boss. HH/HL vs LH/LL decides Up/Down; mixed or flat = Sideways.
+Agreed. Moving Average: Standard EMA and KAMA (iAMA) will be used when market Sideway.
+Agreed. ADX measure Strength: Wilder ADX (iADXWilder) as the strength gate — never as the direction picker — but use an adaptive percentile threshold rather than a fixed 25. for sidewasy pass to kama already selected.
+Agreed. direction & momentum: MACD-V form so the same thresholds work across all 8 symbol types. It should never vote on direction
+i agreed with your advise and above is my choice.
+now read spec line 13 direction structure quality pace i think all can be define now by unibot by proper using of these item. am i right? just say yes, if no further suggest.
+
+Yes — you're right. All three can now be defined from the agreed set. One small addition for Pace:
+
+1. Direction — candles (HH/HL vs LH/LL) decide; EMA confirms position and slope; KAMA takes over the Sideways read; ADX percentile is only the strength gate, never a voter. ✅ Fully covered.
+2. Structure Quality (Calm / Choppy) — the candles decide: how much the hills and valleys overlap, how deep the pullbacks go, and whether price respects the EMA/KAMA line. ADX percentile confirms it (low strength = Choppy). ✅ Covered — just needs those candle-side measures written down explicitly.
+3. Pace (Slow / Fast) — MACD-V magnitude already gives momentum relative to the symbol's normal volatility, which is most of "pace." To make it exact, add one simple ruler: distance traveled per bar ÷ ATR (how many normal bar-ranges price covers each bar). Fast above a threshold, Slow below. ✅ Covered, with ATR as the ruler — and ATR is already inside MACD-V, so nothing new is needed, just read it separately.
