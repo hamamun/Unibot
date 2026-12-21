@@ -19,7 +19,7 @@
 
 
 
-\- Self-Configuring Parameters: Indicator parameters are automatically set by Algobot based on detected symbol type, trend, and movement speed—not exposed as user inputs.
+
 
 \- AutoTrading Input: User input `AutoTrading` (`bool`, default `false`). When `false`, Algobot operates in \*\*Forecast-Only Mode\*\* (computes and displays forecasts, dynamic TP updates, and retirements, and \*\*never\*\* places market or limit orders). Orders are placed \*\*only\*\* when `AutoTrading = true`.
 
@@ -35,7 +35,7 @@
 
 
 
-&#x20; 4. \*\*Market State \& Pace Detection:\*\* Detect trend direction (`Up` / `Down` / `Sideways`), structure quality (`Calm` / `Choppy`), and speed (`Slow` / `Fast` pace) from candle data.
+
 
 \- Candle-Led Reversal \& Forecast Engine (Core Priority):
 
