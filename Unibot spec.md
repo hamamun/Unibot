@@ -11,6 +11,8 @@
 - Attachment: any symbol; any chart timeframe, but trading allow only on M5 / M15 / M30 — other timeframes Algobot panel show "Out of Range.. Return to M5/M15/M30"
 - About Symbol (`_Symbol`): resolve **Name** (`_Symbol` exact, broker suffix kept), **Type** (fixed 8-category set), **Market State** (`Open` / `Closed`, vs `TimeTradeServer()`), and **Spread** (live, points). Exact rules: see `Algobot spec details.md` → §1 Symbol Info.
 - Detect Trend: (1) **Direction** (`Up` / `Down` / `Sideways`), (2) **Structure Quality** (`Calm` / `Choppy`), (3) **Pace** (`Slow` / `Fast`). Exact rules: see `Algobot spec details.md` → §2 Market State & Pace Detection.
+- Detect Reversal Candle: detect a reversal candle by reading candle **Shape** (reversal candle family) and candle **Position** (market edge) only, then track `Candidate` → `Confirmed` / `Failed` / `Expired`; a `Confirmed` event reads §2 context as warning/input and never overrides §2 `Direction`. Exact rules: see `Algobot spec details.md` → §3 Reversal Candle Detection.
+- Forecast Engine : after a reversal event is `Confirmed`, open one forecast per timeframe with fixed invalidation, a near seed TP, at most 2 structure-proven single-TP extensions, a learned lifespan (up to N closed bars), and lifecycle `Active` → `Completed` / `Failed` / `Retired`; never changes §2 `Direction`. Exact rules: see `Algobot spec details.md` → §4 Forecast Engine.
 
 
 \ working on above
@@ -18,6 +20,10 @@
 
 
 
+it got symbol its type, market condition, spread, trend 
+what will detection do once forecast active
+
+Unibot will recognize a reversal candle much like a person reading a chart: first ask “is the candle in the right place?”, then ask “does the candle look like a rejection?”
 
 
 
@@ -32,7 +38,7 @@
 \- Candle-Driven Detection Pipeline (Fixed Sequence on Candle Read):
 
 
-
+\- 
 
 
 

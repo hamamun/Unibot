@@ -87,3 +87,16 @@ Yes — you're right. All three can now be defined from the agreed set. One smal
 1. Direction — candles (HH/HL vs LH/LL) decide; EMA confirms position and slope; KAMA takes over the Sideways read; ADX percentile is only the strength gate, never a voter. ✅ Fully covered.
 2. Structure Quality (Calm / Choppy) — the candles decide: how much the hills and valleys overlap, how deep the pullbacks go, and whether price respects the EMA/KAMA line. ADX percentile confirms it (low strength = Choppy). ✅ Covered — just needs those candle-side measures written down explicitly.
 3. Pace (Slow / Fast) — MACD-V magnitude already gives momentum relative to the symbol's normal volatility, which is most of "pace." To make it exact, add one simple ruler: distance traveled per bar ÷ ATR (how many normal bar-ranges price covers each bar). Fast above a threshold, Slow below. ✅ Covered, with ATR as the ruler — and ATR is already inside MACD-V, so nothing new is needed, just read it separately.
+
+Use these five:
+
+1. Rejection wick — hammer / shooting star
+2. Engulfing
+3. Piercing / dark cloud
+4. Outside / key reversal
+5. Doji / spinning top — Watch only (not a real reversal signal by itself)
+candidat: 1. Position check first — is the candle at a valid edge (swing level, leg extreme, range edge)?
+2. Shape check second — does the candle match one of the reversal families?
+3. Both pass → Candidate on that closed candle
+so two closed candle first is candidate 2nd to  confirm/not confirm.
+Detect shape + position → Candidate → Confirmed / Failed / Expired → Confirmed event goes to §2 context + Forecast/Entry engine

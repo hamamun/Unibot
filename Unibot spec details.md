@@ -265,3 +265,258 @@ These category presets and the rule constants in §2.4.2 are the fixed §2 basel
 ### 2.7 Boundaries
 
 §2 defines direction, structure quality and pace only. It does not place orders, forecast targets, choose entry/SL/TP, or size lots — those belong to later sections.
+
+## §3 Reversal Candle Detection
+
+Ref: spec file → Fixed Requirements → **Detect Reversal Candle**. Used by: Forecast / Entry engine (later sections).
+
+Scope: one independent reversal read per traded timeframe (M5 / M15 / M30), computed from that timeframe's own closed bars only — no cross-timeframe mixing, no higher-timeframe veto. Never use the forming bar (`shift = 0`). On every closed bar: update §2 first, then run §3. Detection and confirmation are **candle-only** (OHLC + price position); §2 indicators never choose, detect or confirm a reversal candle. §2 is read only after a candidate is `Confirmed`.
+
+Output per timeframe: the latest reversal event (`Candidate` | `Pending` | `Confirmed` | `Failed` | `Expired` | `Superseded` | `Watch`) with direction, pattern family(ies), position level, candidate high/low, confirmation data, and (§2 context on confirmation). While required history is loading, follow §2.5 status/error rules; do not publish a reversal event.
+
+**Governing principle:** a reversal candle exists only when **Position AND Shape both pass** on the same closed bar. Shape alone in the middle of a range is not a reversal; position alone without a rejection shape is not a reversal. Doji/spinning top is `Watch` only.
+
+### 3.1 Candle shape (closed bars)
+
+Measurements for the evaluated closed bar (`shift = 1`), with previous closed bar `shift = 2`:
+
+- `R = high[1] − low[1]`. If `R ≤ 0` → zero-range/dead candle, skip (no shape).
+- `B = |close[1] − open[1]|`; `b = B / R`.
+- `U = high[1] − max(open[1], close[1])`; `u = U / R`.
+- `Lw = min(open[1], close[1]) − low[1]`; `l = Lw / R`.
+- `cp = (close[1] − low[1]) / R` (`0` = close at low, `1` = close at high).
+- Color: `bull` if `close[1] > open[1]`, `bear` if `close[1] < open[1]`, `flat` if equal.
+- **Minimum size:** `R ≥ 0.40 × ATR(14)[1]`. If `ATR(14)[1] ≤ 0` or the bar fails minimum size → no candidate/watch on this bar (not an error).
+- Previous bar body: `prev_high_body = max(open[2], close[2])`, `prev_low_body = min(open[2], close[2])`, `prev_mid = (open[2] + close[2]) / 2`, `prev_body = |close[2] − open[2]|`.
+
+**Strong families (any match creates a Candidate when position also passes):**
+
+1. **Rejection wick**
+   - Bullish (`Hammer`): `l ≥ 0.50` AND `b ≤ 0.35` AND `cp ≥ 0.65` AND `u ≤ 0.25`.
+   - Bearish (`Shooting Star`): `u ≥ 0.50` AND `b ≤ 0.35` AND `cp ≤ 0.35` AND `l ≤ 0.25`.
+2. **Engulfing**
+   - Bullish: previous `bear`, current `bull`, `open[1] ≤ close[2]`, `close[1] ≥ prev_high_body`, `B > prev_body`, `b ≥ 0.40`.
+   - Bearish: previous `bull`, current `bear`, `open[1] ≥ close[2]`, `close[1] ≤ prev_low_body`, `B > prev_body`, `b ≥ 0.40`.
+   - A flat previous bar cannot be engulfed (color condition fails).
+3. **Piercing / Dark Cloud**
+   - Bullish (`Piercing`): previous `bear`, current `bull`, `low[1] < low[2]`, `close[1] > prev_mid`, `b ≥ 0.40`, `cp ≥ 0.65`.
+   - Bearish (`Dark Cloud`): previous `bull`, current `bear`, `high[1] > high[2]`, `close[1] < prev_mid`, `b ≥ 0.40`, `cp ≤ 0.35`.
+4. **Outside / Key Reversal**
+   - Bullish: `high[1] > high[2]` AND `low[1] < low[2]` AND current `bull` AND `cp ≥ 0.65` AND `b ≥ 0.25`.
+   - Bearish: `high[1] > high[2]` AND `low[1] < low[2]` AND current `bear` AND `cp ≤ 0.35` AND `b ≥ 0.25`.
+
+**Watch-only family (never creates a Candidate):**
+
+5. **Doji / Spinning Top**
+   - `Doji`: `b ≤ 0.15`.
+   - `Spinning Top`: `b ≤ 0.35` AND `u ≥ 0.25` AND `l ≥ 0.25`.
+
+Rules:
+
+- A bar can match multiple strong families; record all tags in this display priority order: `Engulfing` → `Outside` → `Rejection` → `Piercing` (e.g. `Engulfing+Outside`), never double-count the event. Bullish and Bearish strong families are mutually exclusive on one bar.
+- A strong family must match the position direction: bullish families need a Bullish position; bearish families need a Bearish position.
+- If any strong family matches, the Watch-only family is not reported. If only the Watch-only family matches at a valid position → log `Watch`, no Candidate. When both `Doji` and `Spinning Top` match, label it `Doji`.
+
+### 3.2 Position — market edge
+
+Reference levels come from prior closed bars only (exclude the evaluated bar `shift = 1`):
+
+- Reuse the §2.1.1 kept pivot highs/lows computed on the same read (pivot strength `k = 2`, lookback `L = 60` closed bars). Bullish support candidates = kept swing lows; bearish resistance candidates = kept swing highs.
+- Prior leg extreme: lowest low of shifts `2..21` (20 prior closed bars) for bullish support; highest high of shifts `2..21` for bearish resistance.
+- When §2 `Direction = Sideways`: also include the 60-bar range low and range high (shifts `2..61`) as support/resistance.
+- Zone tolerance: `tol = 0.25 × ATR(14)[1]`.
+
+**Bullish position** passes if at least one support level `S` satisfies:
+
+- `low[1] ≤ S + tol` (wick reaches/touches the zone), AND
+- `close[1] > S` (closes back above the level).
+- `mode = snapback` when `low[1] < S`; otherwise `mode = retest`.
+- Pick the passing level closest to `low[1]`; ties → label priority `Swing` → `Leg Extreme` → `Range Edge`; remaining tie → most recent pivot/bar.
+
+**Bearish position** passes if at least one resistance level `R` satisfies:
+
+- `high[1] ≥ R − tol`, AND
+- `close[1] < R`.
+- `mode = snapback` when `high[1] > R`; otherwise `mode = retest`.
+- Pick the passing level closest to `high[1]`; ties → label priority `Swing` → `Leg Extreme` → `Range Edge`; remaining tie → most recent pivot/bar.
+
+- Position label: `Swing Low` / `Swing High` (kept pivot), `Leg Extreme` (20-bar extreme), `Range Edge` (Sideways 60-bar range). If the selected price comes from multiple sources, keep the label priority `Swing` → `Leg Extreme` → `Range Edge`.
+- A bar in the middle of the range (no level within zone) fails position. A breakdown/breakout candle that closes beyond the level fails the close-back condition (that is continuation, not rejection).
+- Missing history/no reference level → no candidate; loading/errors are governed by §2.5.
+
+### 3.3 Candidate rule
+
+On the newest closed bar (`shift = 1`), after §2 is updated:
+
+- Bullish position AND a Bullish strong shape → `Bullish` Candidate.
+- Bearish position AND a Bearish strong shape → `Bearish` Candidate.
+- Strong shape without matching position, or position without matching strong shape → no Candidate.
+- Watch-only shape at a valid position → `Watch` log only; no Candidate, no confirmation tracking. Watch direction is the passing position side (`Bullish` if only Bullish position passes; `Bearish` if only Bearish position passes). If both Bullish and Bearish positions pass on the same bar → no Watch event.
+- Candidate record: `dir` (`Bullish`/`Bearish`), `pattern` (all matched tags), `pos` (level label), `level` (price), `mode` (`retest`/`snapback`), `candidate_bar_time`, `open/high/low/close`, `R`, and `age = 0`. Status becomes `Candidate`.
+
+### 3.4 Confirmation lifecycle
+
+One active candidate per timeframe. Only closed candles; no forming-bar checks.
+
+On each closed bar, process in this order:
+
+1. Update §2 for the bar.
+2. Resolve any active candidate from an earlier bar using the new bar's close:
+   - Bullish: `close[1] > candidate.high` → `Confirmed`; `close[1] < candidate.low` → `Failed`; otherwise unresolved.
+   - Bearish: `close[1] < candidate.low` → `Confirmed`; `close[1] > candidate.high` → `Failed`; otherwise unresolved.
+   - `age` = number of closed bars elapsed since the candidate bar (`+1`, `+2`, `+3`).
+   - If unresolved and `age < 3` → status `Pending`.
+   - If unresolved and `age = 3` → `Expired` (expiry is evaluated at the close of the third closed bar after the candidate).
+   - Exact equality (`close == candidate.high/low`) counts as inside/unresolved.
+3. Scan the same bar for a new Candidate:
+   - If an unresolved active candidate (`Pending`) still exists and the new bar passes the Candidate rule → old event becomes `Superseded`, new one becomes active `Candidate` (`age = 0`).
+   - If the old event was resolved (`Confirmed`/`Failed`/`Expired`) in step 2 → clear it; a new Candidate may start.
+   - If no new Candidate → the active `Pending` candidate continues to the next closed bar.
+
+- `Confirmed`, `Failed`, `Expired`, `Superseded` are terminal for that event; log once and never re-open.
+- Confirmation requires only a close beyond the candidate's full high/low — not a new pattern, not an indicator, not a midpoint. No minimum size applies to the confirming bar.
+- On EA init/re-init/timeframe change: no active candidate; evaluate the newest closed bar once when §2 is first ready, then continue on every newly closed bar. Never back-scan history for past candidates.
+
+### 3.5 Context & handoff (read-only §2)
+
+On `Confirmed`, read the **same-timeframe** §2 values already computed for that bar (never another timeframe):
+
+- §2 `Direction = Up` + Bearish event → `ctx = Against-Trend` (bearish reversal warning).
+- §2 `Direction = Down` + Bullish event → `ctx = Against-Trend` (bullish reversal warning).
+- §2 `Direction = Sideways` → `ctx = Range-Bounce`.
+- §2 `Direction = Up` + Bullish event, or §2 `Direction = Down` + Bearish event → `ctx = With-Trend` (pullback/continuation context; not a trend reversal).
+- Attach `Quality` and `Pace` from §2 to the confirmed event record.
+
+**Never override §2 Direction.** §2 Direction changes only by §2's own structure rules (protected-swing close-break + fresh structure). A confirmed reversal event is warning/input for the Forecast / Entry engine (later sections), never an order and never a trend flip.
+
+Confirmed event record handed off: symbol, timeframe, event time, `dir`, `pattern`, `pos`, `level`, `mode`, candidate `open/high/low/close`/time, confirmation bar close/time, confirmation `age`, `ctx`, and §2 `Direction/Quality/Pace`.
+
+`Failed`, `Expired`, `Superseded` and `Watch` events are logged only — no handoff, no forecast. §3 does no forecasting, entry/SL/TP, lot sizing or order placement.
+
+### 3.6 Rule constants (fixed for all categories and timeframes)
+
+| Parameter | Value | Used in |
+|---|---|---|
+| Pivot strength `k` | 2 (same as §2.1.1) | 3.2 |
+| Swing lookback `L` | 60 closed bars (same as §2.1.1) | 3.2 |
+| Position zone | ±0.25 × ATR(14)[1] | 3.2 |
+| Leg extreme window | previous 20 closed bars (shifts 2..21) | 3.2 |
+| Range edge window | previous 60 closed bars (shifts 2..61), `Sideways` only | 3.2 |
+| Minimum candle range | ≥ 0.40 × ATR(14)[1] | 3.1 |
+| Rejection wick | dominant wick ≥ 0.50 R; body ≤ 0.35 R; close in top/bottom 35%; opposite wick ≤ 0.25 R | 3.1 |
+| Engulfing | full body cover + current body ≥ 0.40 R | 3.1 |
+| Piercing / Dark Cloud | takes prior extreme + close past prior body midpoint + body ≥ 0.40 R + close in top/bottom 35% | 3.1 |
+| Outside / Key Reversal | takes prior high & low + body ≥ 0.25 R + close in top/bottom 35% matching candle color | 3.1 |
+| Doji | body ≤ 0.15 R | 3.1 |
+| Spinning Top | body ≤ 0.35 R and both wicks ≥ 0.25 R | 3.1 |
+| Confirmation | close beyond candidate extreme (high for Bullish / low for Bearish) | 3.4 |
+| Confirmation window | next 3 closed bars; `Expired` at close of `+3` | 3.4 |
+
+These are fixed baseline constants, not user inputs. No timeframe scaling: same rules and constants on M5, M15 and M30. Any later refinement requires an explicit spec change.
+
+### 3.7 Logging, state & errors
+
+- If §2 is `Loading` (history/ATR not ready) → §3 does not evaluate; show `Loading` and use §2.5 `CRITICAL` handling only for missing history/buffers. Never publish a placeholder reversal event. Show `Working` while evaluating.
+- Log events on state change only, one line:
+  - Candidate: `Reversal TF=M15 status=candidate dir=Bullish pattern=Engulfing+Outside pos=SwingLow level=1.08420 mode=snapback | high=1.08650 low=1.08290 close=1.08580`
+  - Pending: `Reversal TF=M15 status=pending dir=Bullish age=1`
+  - Confirmed: `Reversal TF=M15 status=confirmed dir=Bullish pattern=Engulfing+Outside pos=SwingLow level=1.08420 age=1 | ctx=Against-Trend Dir=Down Quality=Choppy Pace=Slow`
+  - Failed: `Reversal TF=M15 status=failed dir=Bullish age=2 reason=close_below_candidate_low`
+  - Expired: `Reversal TF=M15 status=expired dir=Bullish age=3`
+  - Superseded: `Reversal TF=M15 status=superseded dir=Bullish by=new_candidate`
+  - Watch: `Reversal TF=M15 status=watch dir=Bullish shape=Doji pos=SwingLow level=1.08420`
+- HUD/panel (when the panel exists): show the latest reversal status for the chart timeframe, e.g. `Reversal: Bullish Hammer (Confirmed)`. `Watch`, `Loading` and `Working` are plain labels; a Candidate or Confirmed event is not an instruction or an order.
+
+### 3.8 Timeframe isolation & boundaries
+
+- Each timeframe stores its own candidate, lifecycle state, event log and reads its own §2 context; no cross-timeframe candidate/confirmation, no higher-timeframe veto. Same rules and constants on M5, M15 and M30.
+- §3 covers reversal candle detection, confirmation and context tagging only. It does not change §2 Direction/Quality/Pace, does not forecast targets, choose entry/SL/TP, size lots, or place orders — those belong to later sections.
+
+## §4 Forecast Engine
+
+Ref: spec file → Fixed Requirements → **Forecast Engine**. Used by: Entry / Risk / Execution (later sections).
+
+Scope: one forecast per traded timeframe (M5 / M15 / M30), opened only from that timeframe's §3 `Confirmed` event and computed from that timeframe's own closed bars only. Never use the forming bar (`shift = 0`), never mix timeframes, no higher-timeframe veto. A forecast never changes §2 Direction/Quality/Pace or the §3 event. This section defines the forecast only; entry/SL execution, lot sizing and order placement belong to later sections.
+
+**Principle:** do not predict an endpoint and a deadline upfront. Fix invalidation, start the single TP near and reachable, let price earn at most 2 forward TP extensions by closed-bar structure proof, and define duration as one learned lifespan (`up to N closed bars`) from real confirmed-reversal outcomes.
+
+Output per timeframe: one forecast record with `status` (`Active` | `Completed` | `Failed` | `Retired`), `dir` (`Bullish` | `Bearish`), reference price, fixed invalidation, current single TP, last TP, extension count, learned lifespan `N`, elapsed closed bars, and event history. While required data/lifespan is loading, show `Loading` / `Working` per §2.5; never publish a placeholder forecast.
+
+### 4.1 Opening a forecast (from §3 `Confirmed`)
+
+At the close of the confirmation bar, on a `Confirmed` event:
+
+- **Direction:** the confirmed event direction (`Bullish` or `Bearish`).
+- **Reference price:** confirmation bar close.
+- **Invalidation (fixed for the forecast's life; never moved):** Bullish → candidate candle low; Bearish → candidate candle high. Only a closed bar matters: Bullish `close[1] < invalidation` → `Failed`; Bearish `close[1] > invalidation` → `Failed`. A wick beyond it does not fail the forecast — the model defines risk first.
+- **Seed TP (single TP, near and reachable):** Bullish → `reference + 1.0 × ATR(14)[1]`; Bearish → `reference − 1.0 × ATR(14)[1]`, using same-timeframe closed-bar ATR(14) on the confirmation bar. This is an ATR travel budget — never seeded from an opposing swing high/low, range edge or far target. Larger structure is only a possible later extension reference. If `ATR(14)[1] ≤ 0`, treat it as a data failure per §2.5 (`CRITICAL`) and do not open a forecast.
+- **Lifespan (learned, not calculated from distance ÷ pace):** a single limit in closed bars (`N`) derived from actual past qualifying §3-confirmed reversals on the same symbol and timeframe. Replay the same §3 + §4 rules on existing closed history (read-only, no live events/logs) without a lifespan cap to measure each past outcome's lifetime in closed bars from confirmation close to `Completed` / `Failed` / stalled / new-confirmed end; only finished outcomes are sampled (an outcome still `Active` at the end of history is excluded). `N` = nearest-rank 75th percentile (P75) of those observed lifetimes, minimum 1 whole closed bar, shown as `Lifespan: up to N closed bars`. The forecast retires at the close of bar `N` if still `Active`. Recompute from history ending before the current confirmation bar when a new forecast opens; never update a live forecast's lifespan and never let an extension reset it. If history/lifespan is not ready, show `Loading`/`Working`; missing history/buffers follow §2.5 `CRITICAL`. Never substitute a fixed fallback lifespan.
+- `extensions_used = 0`, `elapsed = 0`, `stall_count = 0`, `status = Active`. Evaluation begins on the next closed bar after the confirmation bar.
+
+### 4.2 Lifecycle & closed-bar update order
+
+Only one `Active` forecast per timeframe. On every new closed bar of that timeframe, process in this order:
+
+1. Update §2 for the bar, then run the §3 lifecycle for the bar.
+2. For any existing `Active` forecast, increment `elapsed` by 1 at the start of the bar, then resolve in this order:
+   1. **Invalidation break** → `Failed` (`reason=invalidation_break`): Bullish `close[1] < invalidation`; Bearish `close[1] > invalidation` — checked first.
+   2. **Current TP reached** → `Completed` (`reason=tp_hit`): Bullish `high[1] ≥ current TP`; Bearish `low[1] ≤ current TP`. TP hit ends the forecast immediately as terminal success; never move TP after it is reached or after completion.
+   3. **New §3 `Confirmed` event on this bar:** retire the still-`Active` old forecast (`Retired`, `reason=new_confirmed`); step 3 opens the new forecast from the new event. Any fresh confirmed event supersedes the old forecast (opposite confirmed reversal is the normal case).
+   4. **Lifespan end:** if `elapsed ≥ N` → `Retired` (`reason=lifespan_end`); no TP extension is made on the terminal bar.
+   5. Otherwise apply §4.3 extension check, then §4.4 stall check.
+3. Open a forecast for any newly `Confirmed` event on this bar (§4.1).
+
+`Completed`, `Failed` and `Retired` are terminal — log once and never re-open. A live forecast is not cancelled by a pending/expired/failed/superseded/watch §3 event.
+
+### 4.3 Single TP extension (maximum 2)
+
+- There is always exactly one live TP (no TP2). TP history keeps previous values only for log/display.
+- Extension is allowed only while the forecast is `Active`, the current TP has not been hit, and `extensions_used < 2`. Maximum 3 TP values total: `seed → extension 1 → extension 2`. At most one extension per closed bar.
+- **Extension proof (closed-bar candle structure only):**
+  - Bullish: `low[1] > low[2]` (new higher low) AND `high[1] > high[2]` (new favourable high) AND `cp[1] ≥ 0.65` (close in top 35% of the bar's range, `cp` per §3.1).
+  - Bearish (mirror): `high[1] < high[2]` (new lower high) AND `low[1] < low[2]` (new favourable low) AND `cp[1] ≤ 0.35`.
+  - One colour/favourable candle alone is not proof; the structure conditions above must pass. If the proof bar has `R ≤ 0` (`cp` undefined), proof fails — no extension.
+- **Step size:** Bullish → step forward by the smaller of `1.0 × ATR(14)[1]` and the distance to the next kept §2 swing high above the current TP (nearest kept pivot high inside the §2 `L = 60` lookback); if no such pivot exists, use `1.0 × ATR(14)[1]`. Bearish → smaller of `1.0 × ATR(14)[1]` and distance to the next kept §2 swing low below the current TP; if none, use `1.0 × ATR(14)[1]`. The new TP must be strictly further in favour than the current TP; never jump straight to a far major swing.
+- An extension does not change invalidation, does not reset the learned lifespan, and consumes exactly one of the 2 allowed extensions. After 2 extensions, no more TP changes: wait for TP hit, invalidation, stall or lifespan end.
+
+### 4.4 Stall, lifespan expiry & retirement
+
+Progress on a closed bar = a new favourable extreme since forecast start (Bullish: `high[1]` above the highest high reached since the forecast confirmation bar; Bearish: `low[1]` below the lowest low reached since confirmation) OR a successful TP extension on that bar.
+
+- **Stall:** `2` consecutive closed bars without progress → `Retired` (`reason=stall`). A progress bar resets the stall counter to `0`.
+- **Lifespan end:** at the close of bar `N` (`elapsed = N`), if still `Active` after the invalidation, TP and new-confirmed checks → `Retired` (`reason=lifespan_end`). The learned lifespan is never extended or reset by TP extensions.
+- Retirement statuses: `Retired` with reason `stall` | `lifespan_end` | `new_confirmed`.
+- Summary lifecycle: `Active` → `Completed` (TP hit) | `Failed` (invalidation) | `Retired` (stall, lifespan end, new confirmed event).
+
+### 4.5 Rule constants (fixed for all categories and timeframes)
+
+| Parameter | Value | Used in |
+|---|---|---|
+| Invalidation | Candidate low (Bullish) / candidate high (Bearish); close-break only, fixed | 4.1 |
+| Seed TP distance | `1.0 × ATR(14)[1]` from confirmation close | 4.1 |
+| Max TP extensions | `2` (seed + extension 1 + extension 2 = max 3 TP values) | 4.3 |
+| Extension proof | Bullish: higher low + higher high + `cp ≥ 0.65`; Bearish mirror + `cp ≤ 0.35` | 4.3 |
+| Extension step cap | smaller of `1.0 × ATR(14)[1]` and distance to next kept pivot in favour | 4.3 |
+| TP hit | Closed-bar `high ≥ TP` (Bullish) / `low ≤ TP` (Bearish) | 4.2 |
+| Stall | `2` consecutive closed bars without progress | 4.4 |
+| Lifespan | `N` = nearest-rank P75 of historical confirmed-reversal lifetimes on same symbol/timeframe (minimum 1 closed bar); expire at close of bar `N` | 4.1, 4.4 |
+| Calibration | Read-only replay of existing closed history; same §3 + §4 rules without a lifespan cap; no lookahead | 4.1 |
+
+These are fixed baseline constants, not user inputs. Same rules and constants on M5, M15 and M30; no timeframe scaling. Any change requires an explicit spec change.
+
+### 4.6 Logging, state & errors
+
+- Log forecast events on state change only, one line:
+  - Created: `Forecast TF=M15 status=active dir=Bullish ref=1.08420 invalidation=1.08000 tp=1.08620 lifespan=5 elapsed=0 ext=0/2 | ctx=Against-Trend Dir=Down Quality=Choppy Pace=Slow`
+  - TP extended: `Forecast TF=M15 status=active dir=Bullish event=tp_extended ext=1/2 tp=1.08820 elapsed=2 proof=HL+HH+cp0.72`
+  - Completed: `Forecast TF=M15 status=completed dir=Bullish tp=1.08820 elapsed=3 ext=1/2 reason=tp_hit`
+  - Failed: `Forecast TF=M15 status=failed dir=Bullish invalidation=1.08000 elapsed=2 reason=invalidation_break`
+  - Retired: `Forecast TF=M15 status=retired dir=Bullish elapsed=5 ext=1/2 reason=stall|lifespan_end|new_confirmed`
+- Missing history/buffers → `CRITICAL` line per §2.5 with symbol, timeframe, component (`ATR` / `lifespan calibration`), required, available and `GetLastError()`. Never publish a placeholder forecast, fixed TP or fixed lifespan.
+- HUD/panel (when the panel exists): show latest chart-timeframe forecast, e.g. `Forecast: Bullish Active | TP 1.08620 | Lifespan: up to 5 bars | Elapsed 2`; terminal state e.g. `Forecast: Bullish Completed (3 bars)`. `Loading` / `Working` are plain labels. A forecast is not an order.
+
+### 4.7 Timeframe isolation & boundaries
+
+- Each timeframe keeps its own active forecast, invalidation, TP history, extension count, learned lifespan, event history and reads only its own closed bars and §2/§3 values. No cross-timeframe forecast, no higher-timeframe veto; same rules on M5, M15 and M30.
+- §4 defines forecast lifecycle only. It does not alter §2 Direction/Quality/Pace or §3 events, does not choose order entry/SL, calculate lots or place orders — those belong to later sections. The invalidation level here is a forecast failure boundary, not an order stop-loss.
+- Spread viability/order gating belongs to later Risk/Execution sections; spread cost is checked there and must never widen or move the seed/current TP.
