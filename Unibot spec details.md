@@ -1,6 +1,6 @@
-# ALGOBOT SPEC DETAILS
+# UNIBOT SPEC DETAILS
 
-> Long-form rules for **Algobot spec file.md**. Spec items reference this file as `Algobot spec details.md → §N <Section>`. Section numbers are stable: append new sections, never renumber.
+> Long-form rules for **Unibot spec.md**. Spec items reference this file as `Unibot spec details.md → §N <Section>`. Section numbers are stable: append new sections, never renumber.
 
 ## §1 Symbol Info
 
@@ -44,7 +44,7 @@ Values: `Open` | `Closed`. Time base: always `TimeTradeServer()` (never PC local
 Evaluate in order:
 1. `SymbolInfoInteger(sym, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED` → `Closed`.
 2. `SymbolInfoSessionTrade(sym, weekday, index, from, to)` for the `TimeTradeServer()` weekday; loop `index = 0,1,…` until `false`. Inside any window → `Open`; outside all → `Closed`. If no session data at all → skip this step.
-3. `SymbolInfoTick`: last tick older than stale threshold (default `2 × chart timeframe seconds`, e.g. 600 s on M5) → `Closed`.
+3. `SymbolInfoTick`: last tick older than the symbol-level stale threshold `120 s` (two 1-minute bars) → `Closed`. This stale-tick check uses the fixed 1-minute time unit only; it is independent of the attached chart timeframe and M1 is never used for §2/§3/§4 analysis.
 
 **Resume time:** first future session start in server time — scan `SymbolInfoSessionTrade()` forward from `TimeTradeServer()` (today's remaining sessions, then following weekdays, max 7 days). No schedule → `N/A`.
 
@@ -264,11 +264,11 @@ These category presets and the rule constants in §2.4.2 are the fixed §2 basel
 
 ### 2.7 Boundaries
 
-§2 defines direction, structure quality and pace only. It does not place orders, forecast targets, choose entry/SL/TP, or size lots — those belong to later sections.
+§2 defines direction, structure quality and pace only. It does not place orders, forecast targets, choose entry/SL/TP, or size lots — those are defined in §4 Forecast Engine and §5 Execution & Order Management.
 
 ## §3 Reversal Candle Detection
 
-Ref: spec file → Fixed Requirements → **Detect Reversal Candle**. Used by: Forecast / Entry engine (later sections).
+Ref: spec file → Fixed Requirements → **Detect Reversal Candle**. Used by: §4 Forecast Engine, §5 Execution & Order Management.
 
 Scope: one independent reversal read per traded timeframe (M5 / M15 / M30), computed from that timeframe's own closed bars only — no cross-timeframe mixing, no higher-timeframe veto. Never use the forming bar (`shift = 0`). On every closed bar: update §2 first, then run §3. Detection and confirmation are **candle-only** (OHLC + price position); §2 indicators never choose, detect or confirm a reversal candle. §2 is read only after a candidate is `Confirmed`.
 
@@ -340,7 +340,7 @@ Reference levels come from prior closed bars only (exclude the evaluated bar `sh
 - `mode = snapback` when `high[1] > R`; otherwise `mode = retest`.
 - Pick the passing level closest to `high[1]`; ties → label priority `Swing` → `Leg Extreme` → `Range Edge`; remaining tie → most recent pivot/bar.
 
-- Position label: `Swing Low` / `Swing High` (kept pivot), `Leg Extreme` (20-bar extreme), `Range Edge` (Sideways 60-bar range). If the selected price comes from multiple sources, keep the label priority `Swing` → `Leg Extreme` → `Range Edge`.
+- Position label: `Swing Low` / `Swing High` (kept pivot; compact log tokens `SwingLow` / `SwingHigh`), `Leg Extreme` (20-bar extreme; log token `LegExtreme`), `Range Edge` (Sideways 60-bar range; log token `RangeEdge`). If the selected price comes from multiple sources, keep the label priority `Swing` → `Leg Extreme` → `Range Edge`.
 - A bar in the middle of the range (no level within zone) fails position. A breakdown/breakout candle that closes beyond the level fails the close-back condition (that is continuation, not rejection).
 - Missing history/no reference level → no candidate; loading/errors are governed by §2.5.
 
@@ -387,7 +387,7 @@ On `Confirmed`, read the **same-timeframe** §2 values already computed for that
 - §2 `Direction = Up` + Bullish event, or §2 `Direction = Down` + Bearish event → `ctx = With-Trend` (pullback/continuation context; not a trend reversal).
 - Attach `Quality` and `Pace` from §2 to the confirmed event record.
 
-**Never override §2 Direction.** §2 Direction changes only by §2's own structure rules (protected-swing close-break + fresh structure). A confirmed reversal event is warning/input for the Forecast / Entry engine (later sections), never an order and never a trend flip.
+**Never override §2 Direction.** §2 Direction changes only by §2's own structure rules (protected-swing close-break + fresh structure). A confirmed reversal event is warning/input for the §4 Forecast Engine, never an order and never a trend flip.
 
 Confirmed event record handed off: symbol, timeframe, event time, `dir`, `pattern`, `pos`, `level`, `mode`, candidate `open/high/low/close`/time, confirmation bar close/time, confirmation `age`, `ctx`, and §2 `Direction/Quality/Pace`.
 
@@ -430,63 +430,66 @@ These are fixed baseline constants, not user inputs. No timeframe scaling: same 
 ### 3.8 Timeframe isolation & boundaries
 
 - Each timeframe stores its own candidate, lifecycle state, event log and reads its own §2 context; no cross-timeframe candidate/confirmation, no higher-timeframe veto. Same rules and constants on M5, M15 and M30.
-- §3 covers reversal candle detection, confirmation and context tagging only. It does not change §2 Direction/Quality/Pace, does not forecast targets, choose entry/SL/TP, size lots, or place orders — those belong to later sections.
+- §3 covers reversal candle detection, confirmation and context tagging only. It does not change §2 Direction/Quality/Pace, does not forecast targets, choose entry/SL/TP, size lots, or place orders — those are defined in §4 Forecast Engine and §5 Execution & Order Management.
 
 ## §4 Forecast Engine
 
-Ref: spec file → Fixed Requirements → **Forecast Engine**. Used by: Entry / Risk / Execution (later sections).
+Ref: spec file → Fixed Requirements → **Forecast Engine**. Used by: §5 Execution & Order Management.
 
-Scope: one forecast per traded timeframe (M5 / M15 / M30), opened only from that timeframe's §3 `Confirmed` event and computed from that timeframe's own closed bars only. Never use the forming bar (`shift = 0`), never mix timeframes, no higher-timeframe veto. A forecast never changes §2 Direction/Quality/Pace or the §3 event. This section defines the forecast only; entry/SL execution, lot sizing and order placement belong to later sections.
+Scope: one forecast per traded timeframe (M5 / M15 / M30), opened only from that timeframe's §3 `Confirmed` event and computed from that timeframe's own closed bars only. Never use the forming bar (`shift = 0`), never mix timeframes, no higher-timeframe veto. A forecast never changes §2 Direction/Quality/Pace or the §3 event. This section defines the forecast lifecycle, entry & Stop-Loss plan, risk-based lot sizing and pre-order risk gate; order handling and execution are defined in §5 Execution & Order Management.
 
-**Principle:** do not predict an endpoint and a deadline upfront. Fix invalidation, start the single TP near and reachable, let price earn at most 2 forward TP extensions by closed-bar structure proof, and define duration as one learned lifespan (`up to N closed bars`) from real confirmed-reversal outcomes.
+**Principle:** do not predict an endpoint and a deadline upfront. Fix invalidation, start the single TP near and reachable, let price earn forward TP extensions by closed-bar structure proof within the learned lifespan (no fixed extension count), and define duration as one learned lifespan (`up to N closed bars`) from real confirmed-reversal outcomes.
 
-Output per timeframe: one forecast record with `status` (`Active` | `Completed` | `Failed` | `Retired`), `dir` (`Bullish` | `Bearish`), reference price, fixed invalidation, current single TP, last TP, extension count, learned lifespan `N`, elapsed closed bars, and event history. While required data/lifespan is loading, show `Loading` / `Working` per §2.5; never publish a placeholder forecast.
+Output per timeframe: one forecast record with `status` (`Active` | `Completed` | `Failed` | `Retired`), `dir` (`Bullish` | `Bearish`), reference price, fixed invalidation, current single TP, last TP, extension count, learned lifespan `N`, elapsed closed bars, event history, entry/Stop-Loss record (entry quote, SL, buffer, risk distance, reward check, status) and risk-based lot result (quality factor, raw lot, final lot, planned risk %, actual risk % after fill, block/clamp reason) and linked execution state (§5: order/position ticket, filled volume, TP sync state, protective SL state, close/cleanup state). While required data/lifespan is loading, show `Loading` / `Working` per §2.5; never publish a placeholder forecast, entry, SL or lot.
 
 ### 4.1 Opening a forecast (from §3 `Confirmed`)
 
 At the close of the confirmation bar, on a `Confirmed` event:
 
+- **Opening bar & lock:** the forecast's opening bar is its confirmation bar; it cannot become terminal on that bar (closed-bar evaluation starts on the next closed bar; immediate trade-closure sync per §5.3 applies only after a linked trade exists). If a linked position of the same timeframe closed during the confirmation bar, or is still open at the confirmation close and required to close at the next live quote (terminal/retiring old forecast with `AutoTrading = true`), `order_close_bar_lock` (§5.3) suppresses opening this forecast: log `skipped` (`reason=order_close_bar_lock`) and open no forecast for that event (the §3 event and the old position close still proceed).
 - **Direction:** the confirmed event direction (`Bullish` or `Bearish`).
 - **Reference price:** confirmation bar close.
 - **Invalidation (fixed for the forecast's life; never moved):** Bullish → candidate candle low; Bearish → candidate candle high. Only a closed bar matters: Bullish `close[1] < invalidation` → `Failed`; Bearish `close[1] > invalidation` → `Failed`. A wick beyond it does not fail the forecast — the model defines risk first.
 - **Seed TP (single TP, near and reachable):** Bullish → `reference + 1.0 × ATR(14)[1]`; Bearish → `reference − 1.0 × ATR(14)[1]`, using same-timeframe closed-bar ATR(14) on the confirmation bar. This is an ATR travel budget — never seeded from an opposing swing high/low, range edge or far target. Larger structure is only a possible later extension reference. If `ATR(14)[1] ≤ 0`, treat it as a data failure per §2.5 (`CRITICAL`) and do not open a forecast.
-- **Lifespan (learned, not calculated from distance ÷ pace):** a single limit in closed bars (`N`) derived from actual past qualifying §3-confirmed reversals on the same symbol and timeframe. Replay the same §3 + §4 rules on existing closed history (read-only, no live events/logs) without a lifespan cap to measure each past outcome's lifetime in closed bars from confirmation close to `Completed` / `Failed` / stalled / new-confirmed end; only finished outcomes are sampled (an outcome still `Active` at the end of history is excluded). `N` = nearest-rank 75th percentile (P75) of those observed lifetimes, minimum 1 whole closed bar, shown as `Lifespan: up to N closed bars`. The forecast retires at the close of bar `N` if still `Active`. Recompute from history ending before the current confirmation bar when a new forecast opens; never update a live forecast's lifespan and never let an extension reset it. If history/lifespan is not ready, show `Loading`/`Working`; missing history/buffers follow §2.5 `CRITICAL`. Never substitute a fixed fallback lifespan.
+- **Lifespan (learned, not calculated from distance ÷ pace):** a single limit in closed bars (`N`) derived from actual past qualifying §3-confirmed reversals on the same symbol and timeframe. Replay the same §3 + §4.1–4.4 forecast-lifecycle rules only (excluding Entry/SL/lot/risk rules in §4.7–4.8) on existing closed history (read-only, no live events/logs) without a lifespan cap to measure each past outcome's lifetime in closed bars from confirmation close to `Completed` / `Failed` / stalled / new-confirmed end; only finished outcomes are sampled (an outcome still `Active` at the end of history is excluded). `N` = nearest-rank 75th percentile (P75) of those observed lifetimes, minimum 1 whole closed bar, shown as `Lifespan: up to N closed bars`. If the ready history has zero finished outcomes, lifespan is `unlearned` (no numeric `N`): still open the forecast and use no lifespan-end limit for it; it ends by TP hit, invalidation, stall or new confirmed event. Never invent a numeric `N`; when later forecasts have finished historical outcomes, compute and apply `N` normally. When `N` is learned, the forecast retires at the close of bar `N` if still `Active`. Recompute from history ending before the current confirmation bar when a new forecast opens; never update a live forecast's lifespan and never let an extension reset it. If history/data is not ready, show `Loading`/`Working`; missing history/buffers follow §2.5 `CRITICAL`. Never substitute a fixed fallback lifespan.
 - `extensions_used = 0`, `elapsed = 0`, `stall_count = 0`, `status = Active`. Evaluation begins on the next closed bar after the confirmation bar.
 
 ### 4.2 Lifecycle & closed-bar update order
 
-Only one `Active` forecast per timeframe. On every new closed bar of that timeframe, process in this order:
+Only one `Active` forecast per timeframe. **Immediate execution sync (§5):** when a linked position exists, a broker TP fill immediately sets a still-`Active` forecast to `Completed` (`reason=tp_hit`), a broker SL fill immediately sets it to `Failed` (`reason=sl_hit`), and any other closure of a linked position while the forecast is still `Active` (manual user close, stop-out, broker, or mandatory safety close) immediately sets it to `Retired` (`reason=trade_closed`), without waiting for the closed bar. Execution-synced terminal forecasts are never processed again by the closed-bar steps below, and an already-terminal forecast never changes status again. A linked-position close also sets the same-timeframe `order_close_bar_lock` for that closing bar: no new forecast opens from a §3 `Confirmed` event on the same bar (§5.3). A forecast that becomes terminal at a closed bar closes any still-open linked position per §5.
+
+On every new closed bar of that timeframe, process in this order:
 
 1. Update §2 for the bar, then run the §3 lifecycle for the bar.
 2. For any existing `Active` forecast, increment `elapsed` by 1 at the start of the bar, then resolve in this order:
    1. **Invalidation break** → `Failed` (`reason=invalidation_break`): Bullish `close[1] < invalidation`; Bearish `close[1] > invalidation` — checked first.
-   2. **Current TP reached** → `Completed` (`reason=tp_hit`): Bullish `high[1] ≥ current TP`; Bearish `low[1] ≤ current TP`. TP hit ends the forecast immediately as terminal success; never move TP after it is reached or after completion.
-   3. **New §3 `Confirmed` event on this bar:** retire the still-`Active` old forecast (`Retired`, `reason=new_confirmed`); step 3 opens the new forecast from the new event. Any fresh confirmed event supersedes the old forecast (opposite confirmed reversal is the normal case).
-   4. **Lifespan end:** if `elapsed ≥ N` → `Retired` (`reason=lifespan_end`); no TP extension is made on the terminal bar.
+   2. **Current TP reached** → `Completed` (`reason=tp_hit`): Bullish `high[1] ≥ current TP`; Bearish `low[1] ≤ current TP`. TP hit ends the forecast immediately as terminal success; never move TP after it is reached or after completion (a broker TP fill syncs immediately via §5).
+   3. **New §3 `Confirmed` event on this bar:** retire the still-`Active` old forecast (`Retired`, `reason=new_confirmed`) and close any linked position per §5. If its linked position is still open (due to close at the next live quote) or an `order_close_bar_lock` applies (§5.3), log the new confirmed event as skipped (`order_close_bar_lock`) and open no forecast for it — the old linked position still closes. Otherwise step 3 opens the new forecast from the new event. Any fresh confirmed event supersedes the old forecast (opposite confirmed reversal is the normal case).
+   4. **Lifespan end:** if `N` is learned and `elapsed ≥ N` → `Retired` (`reason=lifespan_end`) and close any linked position per §5; no TP extension is made on the terminal bar. If `N` is `unlearned`, skip lifespan end.
    5. Otherwise apply §4.3 extension check, then §4.4 stall check.
-3. Open a forecast for any newly `Confirmed` event on this bar (§4.1).
+3. Open a forecast for any newly `Confirmed` event on this bar (§4.1), unless `order_close_bar_lock` suppresses it (§5.3: log the event as skipped and open no forecast) — including when a linked position closed during this confirmation bar or any linked position of this timeframe is still open at confirmation close and required to close at the next live quote.
 
 `Completed`, `Failed` and `Retired` are terminal — log once and never re-open. A live forecast is not cancelled by a pending/expired/failed/superseded/watch §3 event.
 
-### 4.3 Single TP extension (maximum 2)
+### 4.3 Single TP extension (lifespan-bounded when learned)
 
 - There is always exactly one live TP (no TP2). TP history keeps previous values only for log/display.
-- Extension is allowed only while the forecast is `Active`, the current TP has not been hit, and `extensions_used < 2`. Maximum 3 TP values total: `seed → extension 1 → extension 2`. At most one extension per closed bar.
+- Extension is allowed only while the forecast is `Active`, the current TP has not been hit, and either `N` is learned with `elapsed < N` (§4.2 checks lifespan end before extension) or `N` is `unlearned` (no lifespan-end check). There is no fixed extension-count cap. At most one extension per closed bar; when `N` is learned the theoretical ceiling is `N − 1` extensions, when `N` is `unlearned` there is no lifespan ceiling, and only bars passing the proof below extend.
 - **Extension proof (closed-bar candle structure only):**
   - Bullish: `low[1] > low[2]` (new higher low) AND `high[1] > high[2]` (new favourable high) AND `cp[1] ≥ 0.65` (close in top 35% of the bar's range, `cp` per §3.1).
   - Bearish (mirror): `high[1] < high[2]` (new lower high) AND `low[1] < low[2]` (new favourable low) AND `cp[1] ≤ 0.35`.
   - One colour/favourable candle alone is not proof; the structure conditions above must pass. If the proof bar has `R ≤ 0` (`cp` undefined), proof fails — no extension.
-- **Step size:** Bullish → step forward by the smaller of `1.0 × ATR(14)[1]` and the distance to the next kept §2 swing high above the current TP (nearest kept pivot high inside the §2 `L = 60` lookback); if no such pivot exists, use `1.0 × ATR(14)[1]`. Bearish → smaller of `1.0 × ATR(14)[1]` and distance to the next kept §2 swing low below the current TP; if none, use `1.0 × ATR(14)[1]`. The new TP must be strictly further in favour than the current TP; never jump straight to a far major swing.
-- An extension does not change invalidation, does not reset the learned lifespan, and consumes exactly one of the 2 allowed extensions. After 2 extensions, no more TP changes: wait for TP hit, invalidation, stall or lifespan end.
+- **Step size:** Bullish → step forward by the smaller of `1.0 × ATR(14)[1]` and the distance to the next kept §2 swing high above the current TP (nearest kept pivot high inside the §2 `L = 60` lookback); if no such pivot exists, use `1.0 × ATR(14)[1]`. Bearish → smaller of `1.0 × ATR(14)[1]` and distance to the next kept §2 swing low below the current TP; if none, use `1.0 × ATR(14)[1]`. The new TP must be strictly further in favour than the current TP; never jump straight to a far major swing. If `ATR(14)[1] ≤ 0` at the extension check, do not extend; handle as an ATR data failure per §2.5 (`CRITICAL`) without changing forecast status/TP.
+- An extension does not change invalidation and does not reset the learned lifespan; it increments the extension count and updates the single live TP (and counts as progress for §4.4). Extensions may continue on any later closed bar that passes all conditions, with no fixed count, but never at or after learned lifespan end (`N` learned and `elapsed ≥ N`). When `N` is `unlearned`, no lifespan-end exit applies. The forecast still ends by TP hit, invalidation, stall, new confirmed event or (when learned) lifespan end (§4.2, §4.4).
 
 ### 4.4 Stall, lifespan expiry & retirement
 
 Progress on a closed bar = a new favourable extreme since forecast start (Bullish: `high[1]` above the highest high reached since the forecast confirmation bar; Bearish: `low[1]` below the lowest low reached since confirmation) OR a successful TP extension on that bar.
 
 - **Stall:** `2` consecutive closed bars without progress → `Retired` (`reason=stall`). A progress bar resets the stall counter to `0`.
-- **Lifespan end:** at the close of bar `N` (`elapsed = N`), if still `Active` after the invalidation, TP and new-confirmed checks → `Retired` (`reason=lifespan_end`). The learned lifespan is never extended or reset by TP extensions.
-- Retirement statuses: `Retired` with reason `stall` | `lifespan_end` | `new_confirmed`.
-- Summary lifecycle: `Active` → `Completed` (TP hit) | `Failed` (invalidation) | `Retired` (stall, lifespan end, new confirmed event).
+- **Lifespan end:** when `N` is learned, at the close of bar `N` (`elapsed = N`), if still `Active` after the invalidation, TP and new-confirmed checks → `Retired` (`reason=lifespan_end`). When `N` is `unlearned`, there is no lifespan-end retirement. The learned lifespan is never extended or reset by TP extensions.
+- Retirement statuses: `Retired` with reason `stall` | `lifespan_end` | `new_confirmed` | `trade_closed`.
+- Summary lifecycle: `Active` → `Completed` (TP hit) | `Failed` (invalidation break, or linked trade SL hit per §5) | `Retired` (stall, lifespan end when `N` is learned, new confirmed event, or linked trade closed for any non-TP/SL reason per §5).
 
 ### 4.5 Rule constants (fixed for all categories and timeframes)
 
@@ -494,29 +497,230 @@ Progress on a closed bar = a new favourable extreme since forecast start (Bullis
 |---|---|---|
 | Invalidation | Candidate low (Bullish) / candidate high (Bearish); close-break only, fixed | 4.1 |
 | Seed TP distance | `1.0 × ATR(14)[1]` from confirmation close | 4.1 |
-| Max TP extensions | `2` (seed + extension 1 + extension 2 = max 3 TP values) | 4.3 |
+| TP extensions | No fixed count; one per closed bar only on bars passing proof and before learned lifespan end (`N` learned); max `N − 1` when learned, no lifespan ceiling when `N` is `unlearned` | 4.3 |
 | Extension proof | Bullish: higher low + higher high + `cp ≥ 0.65`; Bearish mirror + `cp ≤ 0.35` | 4.3 |
 | Extension step cap | smaller of `1.0 × ATR(14)[1]` and distance to next kept pivot in favour | 4.3 |
-| TP hit | Closed-bar `high ≥ TP` (Bullish) / `low ≤ TP` (Bearish) | 4.2 |
+| TP hit | Closed-bar `high ≥ TP` (Bullish) / `low ≤ TP` (Bearish); linked trade broker TP fill completes immediately (§5) | 4.2, 5 |
+| Trade sync | Bidirectional: linked trade follows forecast Entry, initial structural SL, current TP/TP extensions and terminal closure; forecast follows any linked-trade closure — broker TP fill → `Completed (tp_hit)`; broker SL fill → `Failed (sl_hit)`; any other closure while Active → `Retired (trade_closed)`; plus no close/retire on opening bar and no new forecast on order-closing bar (§5.3) | 4.2, 4.7, 5 |
+| Protective SL (execution only) | User input `TrailStop` default `false`; only after broker-confirmed TP extension: ext1 arms ladder (no move), ext2 net minimum-profit floor `fill_price ± entry_spread ± commission_price ± swap_cost`, ext≥3 prior TP floor `TP[n−2]`; always tightest/never loosen; broker-valid deferred; never changes forecast structural SL/TP/lifespan | 5.7 |
 | Stall | `2` consecutive closed bars without progress | 4.4 |
-| Lifespan | `N` = nearest-rank P75 of historical confirmed-reversal lifetimes on same symbol/timeframe (minimum 1 closed bar); expire at close of bar `N` | 4.1, 4.4 |
-| Calibration | Read-only replay of existing closed history; same §3 + §4 rules without a lifespan cap; no lookahead | 4.1 |
+| Lifespan | `N` = nearest-rank P75 of historical confirmed-reversal lifetimes on same symbol/timeframe (minimum 1 closed bar); zero finished samples → `unlearned` (no lifespan cap, forecast still opens); expire at close of bar `N` only when learned | 4.1, 4.4 |
+| Calibration | Read-only replay of existing closed history; same §3 + §4.1–4.4 forecast-lifecycle rules only (excluding Entry/SL/lot/risk rules in §4.7–4.8; same no-fixed-count extension rule) without a lifespan cap; no lookahead | 4.1 |
+| Entry price | Planned `entry_price` = first live Ask (Buy) / Bid (Sell) after confirmation bar closes; never confirmation close; actual `fill_price` recorded after fill | 4.7 |
+| Entry execution | Market order only (no limit orders); accept fill at planned entry or adverse within fixed slippage allowance; never require exact fill match | 5.2 |
+| Pre-order risk entry | `risk_entry = entry_price + slippage allowance` (Bullish) / `entry_price − slippage allowance` (Bearish); used for lot-loss sizing | 4.8 |
+| Actual risk after fill | Recompute loss from actual `fill_price` to structural SL for actual filled volume; record/display actual risk | 4.8 |
+| SL anchor | Candidate candle high (Bullish) / candidate low (Bearish) = breakout level | 4.7 |
+| SL buffer | `max(0.25 × ATR(14)[1], spread + commission + slippage allowance, broker minimum stop distance)` | 4.7 |
+| SL validity | Entry stays on breakout side (Bullish `entry_price > candidate high` / Bearish `entry_price < candidate low`); SL correct side of entry; inside forecast invalidation; broker minimum stop distance respected | 4.7 |
+| Reward check | `NetTPRoom` (signed TP distance in forecast direction − costs, defined 4.8) `≥ Entry-to-SL distance` (baseline ≥ 1:1); block otherwise | 4.7, 4.8 |
+| Commission per lot | User input `CommissionPerLot`, default `0.00` account currency per `1.0` lot round turn; price distance = `CommissionPerLot × SYMBOL_TRADE_TICK_SIZE / SYMBOL_TRADE_TICK_VALUE` | 4.8 |
+| Slippage allowance | Internal fixed baseline `max(1 point, 0.10 × ATR(14)[1])` in price distance | 4.7, 4.8 |
+| Max risk per trade | User input `MaxRiskPercent`, default `0.50%` of account balance (recommended safe `0.25%–1.00%`) | 4.8 |
+| Total open risk cap | User input `MaxTotalRiskPercent`, default `2.00%` of account balance (recommended `2.00%–3.00%`) | 4.8 |
+| Market-quality lot factor | `Calm 1.00 / Choppy 0.50`; `With-Trend 1.00 / Range-Bounce 0.75 / Against-Trend 0.50`; `Fast 1.00 / Slow 0.75`; product, never above `1.00` (internal fixed) | 4.8 |
+| Min-lot trap | Clamp to `SYMBOL_VOLUME_MIN`, declare planned risk; when `Risk Bypass = false` block if `PlannedRiskPercent > MaxRiskPercent` | 4.8 |
 
-These are fixed baseline constants, not user inputs. Same rules and constants on M5, M15 and M30; no timeframe scaling. Any change requires an explicit spec change.
+All default values and factors above are fixed baseline constants, not indicator parameters; `MaxRiskPercent`, `MaxTotalRiskPercent` and `CommissionPerLot` are user risk/cost inputs (with the listed defaults), `Risk Bypass` is the existing fixed input and `TrailStop` is the fixed execution input (default `false`, §5.7). Same rules on M5, M15 and M30; no timeframe scaling. Any change requires an explicit spec change.
 
 ### 4.6 Logging, state & errors
 
-- Log forecast events on state change only, one line:
-  - Created: `Forecast TF=M15 status=active dir=Bullish ref=1.08420 invalidation=1.08000 tp=1.08620 lifespan=5 elapsed=0 ext=0/2 | ctx=Against-Trend Dir=Down Quality=Choppy Pace=Slow`
-  - TP extended: `Forecast TF=M15 status=active dir=Bullish event=tp_extended ext=1/2 tp=1.08820 elapsed=2 proof=HL+HH+cp0.72`
-  - Completed: `Forecast TF=M15 status=completed dir=Bullish tp=1.08820 elapsed=3 ext=1/2 reason=tp_hit`
-  - Failed: `Forecast TF=M15 status=failed dir=Bullish invalidation=1.08000 elapsed=2 reason=invalidation_break`
-  - Retired: `Forecast TF=M15 status=retired dir=Bullish elapsed=5 ext=1/2 reason=stall|lifespan_end|new_confirmed`
-- Missing history/buffers → `CRITICAL` line per §2.5 with symbol, timeframe, component (`ATR` / `lifespan calibration`), required, available and `GetLastError()`. Never publish a placeholder forecast, fixed TP or fixed lifespan.
-- HUD/panel (when the panel exists): show latest chart-timeframe forecast, e.g. `Forecast: Bullish Active | TP 1.08620 | Lifespan: up to 5 bars | Elapsed 2`; terminal state e.g. `Forecast: Bullish Completed (3 bars)`. `Loading` / `Working` are plain labels. A forecast is not an order.
+- Log forecast events on state change only, one line (`ext=<count>` is total successful extensions; no fixed maximum denominator):
+  - Created: `Forecast TF=M15 status=active dir=Bullish ref=1.08420 invalidation=1.08000 tp=1.08620 lifespan=5 elapsed=0 ext=0 | ctx=Against-Trend Dir=Down Quality=Choppy Pace=Slow`
+  - TP extended: `Forecast TF=M15 status=active dir=Bullish event=tp_extended ext=1 tp=1.08820 elapsed=2 proof=HL+HH+cp0.72`
+  - Completed: `Forecast TF=M15 status=completed dir=Bullish tp=1.08820 elapsed=3 ext=1 reason=tp_hit`
+  - Failed: `Forecast TF=M15 status=failed dir=Bullish invalidation=1.08000 elapsed=2 reason=invalidation_break|sl_hit`
+  - Retired: `Forecast TF=M15 status=retired dir=Bullish elapsed=5 ext=1 reason=stall|lifespan_end|new_confirmed|trade_closed`
+  - Skipped: `Forecast TF=M15 status=skipped reason=order_close_bar_lock confirmation_bar=<time> confirmed_dir=<Bullish|Bearish>`
+- Execution-synced terminal states (§5) use the same Completed/Failed/Retired formats (`reason=tp_hit`, `sl_hit`, or `trade_closed`); order/execution logs are in §5.5.
+- Missing history/buffers → `CRITICAL` line per §2.5 with symbol, timeframe, component (`ATR` / `lifespan calibration`), required, available and `GetLastError()`. Never publish a placeholder forecast, fixed TP or fixed numeric lifespan. A ready history with zero finished lifespan outcomes is not an error: use `lifespan=unlearned` in logs and `Lifespan: unlearned (no bar cap)` on HUD, and still open the forecast.
+- HUD/panel (when the panel exists): show latest chart-timeframe forecast, e.g. `Forecast: Bullish Active | TP 1.08620 | Lifespan: up to 5 bars | Elapsed 2` (or `Lifespan: unlearned (no bar cap)`); terminal state e.g. `Forecast: Bullish Completed (3 bars)`. `Loading` / `Working` are plain labels. A forecast is not an order.
 
-### 4.7 Timeframe isolation & boundaries
+### 4.7 Entry & Stop-Loss
 
-- Each timeframe keeps its own active forecast, invalidation, TP history, extension count, learned lifespan, event history and reads only its own closed bars and §2/§3 values. No cross-timeframe forecast, no higher-timeframe veto; same rules on M5, M15 and M30.
-- §4 defines forecast lifecycle only. It does not alter §2 Direction/Quality/Pace or §3 events, does not choose order entry/SL, calculate lots or place orders — those belong to later sections. The invalidation level here is a forecast failure boundary, not an order stop-loss.
-- Spread viability/order gating belongs to later Risk/Execution sections; spread cost is checked there and must never widen or move the seed/current TP.
+Entry and Stop-Loss are determined together from the candidate candle structure, ATR volatility and trading costs at the first live quote after the confirmation bar closes. §2 indicators do not choose Entry or Stop-Loss and §3 context never changes either one. Entry/SL rules never change forecast direction, TP, lifespan or the §3 event. Forecast invalidation remains the separate failure boundary; trade SL is tighter.
+
+**Entry price:**
+- Forecast reference price = confirmation bar close (used for seed TP and lifespan start).
+- Executable entry = first live quote after the confirmation bar closes: Buy at Ask, Sell at Bid. Never use the confirmation bar's past close as a fill price.
+- Record `entry_price` from that first quote; it is fixed as the forecast's planned Entry for the trade plan. Also record `entry_spread = Ask − Bid` from that first quote for §5.7 protective SL sizing. When `AutoTrading = true`, the broker's actual fill (`fill_price`) is recorded separately; actual risk after fill is computed from `fill_price` (§4.8); never assume a fill at `entry_price`.
+- If the first quote fails structural validity below → no trade for this forecast (`reason=entry_invalid` for wrong-side entry; `reason=sl_invalid` for SL validity). Never chase or delay entry to a later bar for the same forecast.
+- Only market entry is used in the baseline (§5); no limit orders. The market order is sent at that first live quote; a small adverse fill within the fixed slippage allowance is accepted automatically, and exact fill equality at `entry_price` is never required (§5.2).
+- When `AutoTrading = false`: compute and display the entry/SL plan only; never place an order.
+
+**Stop-Loss (breakout structure + noise/cost buffer):**
+- Bullish: anchor = candidate candle **high**; `SL = anchor − Buffer`.
+- Bearish: anchor = candidate candle **low**; `SL = anchor + Buffer`.
+- `Buffer = max(0.25 × ATR(14)[1], spread + commission + slippage allowance, broker minimum stop distance)`, all in price distance; `ATR(14)[1]` from the closed confirmation bar; cost components (`spread`, `commission`, `slippage allowance`) and `broker minimum stop distance` are defined in §4.8.
+- **Validity (all required):**
+  - Entry stays on breakout side: Bullish `entry_price > candidate high`; Bearish `entry_price < candidate low` — otherwise block (`reason=entry_invalid`).
+  - Bullish `SL < entry_price`; Bearish `SL > entry_price`.
+  - Bullish `SL > candidate low`; Bearish `SL < candidate high` — SL must stay inside forecast validity.
+  - Entry-to-SL distance must satisfy broker minimum stop distance; if invalid or too close → block (`reason=sl_invalid`), never guess or shift SL to fit.
+- **Reward check:** `NetTPRoom = TP_distance_in_forecast_direction − (spread + commission + slippage allowance + swap for projected rollovers)`, where `TP_distance_in_forecast_direction = current TP − entry_price` for Bullish and `entry_price − current TP` for Bearish (using the §4.8 conversions). `NetTPRoom` must be `> 0` AND at least equal to Entry-to-SL distance (baseline `≥ 1:1`); otherwise block (`reason=reward_risk`). Never widen TP to pass.
+- **Risk Bypass = true:** skip the `reward_risk` block and the risk gates in §4.8; the entry-on-breakout-side check, structural SL formula, correct-side/inside-invalidation checks and broker-valid stop distance still apply so a valid order can be sent.
+- **Structural SL fixed; execution-only protective SL:** once computed with `entry_price`, the forecast structural SL is fixed for the forecast and never changes; it is not trailed or moved. An optional broker-side protective SL on the linked trade may only tighten per §5.7 after broker-confirmed TP extensions, without changing the forecast structural SL, TP, direction or lifespan. ATR sets the buffer; §2 Quality/Pace and §3 context only reduce lot size through the §4.8 market-quality factor — they never gate or move forecast SL, direction or TP.
+- **SL hit:** a linked trade's SL fill (structural or §5.7 protective SL) immediately ends the forecast as `Failed` (`reason=sl_hit`) and clears the linked trade (§5.3). Without a linked trade (`AutoTrading = false` or no order), the forecast keeps its own closed-bar lifecycle (§4.1–4.4 invalidation / lifespan / TP).
+- If required quote, ATR or broker stop-distance data is unavailable → `CRITICAL` per §2.5 and no trade; never fabricate an SL.
+- Logs on change only:
+  - Ready: `EntrySL TF=M15 status=ready dir=Bullish ref=1.08420 entry=1.08440 anchor=1.08350 buffer=0.00050 sl=1.08300 risk=14.0pips reward_net=14.0pips rr=1.00`
+  - Blocked: `EntrySL TF=M15 status=blocked dir=Bullish reason=sl_invalid|reward_risk|entry_invalid entry=... sl=...`
+- HUD/panel (when the panel exists): `Entry: 1.08440 | SL: 1.08300 | Risk: 14 pips | R:R 1.00`; blocked: `Entry/SL Blocked — <reason>`.
+
+### 4.8 Lot sizing & risk gate
+
+Lot size is part of the forecast result. It uses account balance, maximum risk, market-quality outcomes and the Entry/SL plan from §4.7. Recompute when the Entry/SL plan is computed and before every order attempt. Lot sizing and its gates never change forecast direction, TP, invalidation or lifespan — a blocked lot only blocks trading, not the forecast.
+
+**User inputs:**
+- `MaxRiskPercent` (`double`, default `0.50`): percent of account balance risked per trade; recommended safe range `0.25–1.00`.
+- `MaxTotalRiskPercent` (`double`, default `2.00`): percent of account balance allowed across all open Unibot trades on this symbol/timeframes; recommended `2.00–3.00`.
+- `CommissionPerLot` (`double`, default `0.00`): account-currency broker commission per `1.0` lot round turn (set actual broker charge; use `0` only if the account is commission-free).
+- `Risk Bypass` (`bool`, default `false`; fixed input).
+
+**Price-distance conversions used by §4.7 and §4.8 (per 1.0 lot where needed):**
+- `spread = Ask − Bid` (live at entry).
+- `commission = CommissionPerLot × SYMBOL_TRADE_TICK_SIZE / SYMBOL_TRADE_TICK_VALUE` (price distance for `1.0` lot; tick value is account currency per tick for `1.0` lot).
+- `slippage allowance = max(1 point, 0.10 × ATR(14)[1])` (fixed baseline; point = `SYMBOL_POINT`).
+- `broker minimum stop distance = SYMBOL_TRADE_STOPS_LEVEL × SYMBOL_POINT` (price distance).
+- `swap` = sum of current broker swap charges (signed; negative is a credit) for the forecast side for each server-time rollover crossed from entry time through `entry_time + N × PeriodSeconds()` (projected holding through learned lifespan `N`), converted to price distance for `1.0` lot using the same tick-value/tick-size conversion; when `N` is `unlearned`, project through the next server-time rollover after entry; zero when no rollover is projected/crossed. Swap may be zero, positive or negative (credit).
+- `risk_entry = entry_price + slippage allowance` for Bullish; `entry_price − slippage allowance` for Bearish (adverse planning entry used for pre-order lot sizing).
+- If tick value, tick size or point is unavailable or `≤ 0`, or broker stop level is unavailable or `< 0`, or `CommissionPerLot < 0` → block/`CRITICAL` per §2.5. `SYMBOL_TRADE_STOPS_LEVEL = 0` is valid (no extra broker minimum). If swap data for any projected rollover is unavailable → block/`CRITICAL`. Never assume a missing value (only `CommissionPerLot` is an explicit input).
+
+**Formula when `Risk Bypass = false`:**
+
+1. `RiskMoney = AccountBalance × MaxRiskPercent / 100`.
+2. `LossPerLot` = account-currency loss for `1.0` lot moving from `risk_entry` to fixed `SL`, computed with MT5 `OrderCalcProfit()` for the trade side. If `LossPerLot ≤ 0` or the calculation fails → block (`reason=risk_calc_failed`); log `CRITICAL` for real data failure. Never invent a lot.
+3. `RawLot = RiskMoney / LossPerLot`.
+4. **Market-quality factor** (internal fixed baseline; multiply only, never above `1.00`):
+   - §2 `Quality`: `Calm 1.00`, `Choppy 0.50`.
+   - §3 `ctx`: `With-Trend 1.00`, `Range-Bounce 0.75`, `Against-Trend 0.50`.
+   - §2 `Pace`: `Fast 1.00`, `Slow 0.75`.
+   - `QualityFactor = product of the three factors`; `AdjustedLot = RawLot × QualityFactor`.
+   - Wider SL / higher volatility also reduces lot directly through `LossPerLot` (no separate vote).
+5. **Broker volume rules:**
+   - Floor to `SYMBOL_VOLUME_STEP`; cap at `SYMBOL_VOLUME_MAX` (`max_lot_cap` when hit).
+   - If below `SYMBOL_VOLUME_MIN`: clamp up to the valid minimum lot (step-aligned), mark `min_lot_clamp`, and explicitly declare the planned risk.
+   - `PlannedRiskMoney = LossPerLot × FinalLot`; `PlannedRiskPercent = PlannedRiskMoney / AccountBalance × 100`.
+   - **Min-lot trap:** if the min-lot clamp makes `PlannedRiskPercent > MaxRiskPercent`, block the order (`reason=min_lot_risk`) and show both planned and max risk. Never silently exceed maximum risk.
+6. **Margin gate:** final lot must pass `OrderCalcMargin()` against available free margin (`ACCOUNT_MARGIN_FREE`) at Entry; otherwise block (`reason=insufficient_margin`).
+7. **Total exposure gate:** sum current open Unibot risk across open M5/M15/M30 trades + proposed `PlannedRiskMoney`; for an existing open trade, open risk = `max(0, account-currency loss for actual filled volume from fill_price to its current broker protective SL per §5.7)` so locked profit contributes 0 and never offsets another trade's risk; if the sum exceeds `AccountBalance × MaxTotalRiskPercent / 100` → block (`reason=total_risk_limit`).
+8. **Cost viability gate:** `NetTPRoom = TP_distance_in_forecast_direction − (spread + commission + slippage allowance + swap)`, where `TP_distance_in_forecast_direction = current TP − entry_price` for Bullish and `entry_price − current TP` for Bearish, using the price-distance conversions above; must be `> 0`; otherwise block (`reason=cost_risk`). **Never widen or move TP to pass this gate.**
+9. If account balance is `≤ 0`, `MaxRiskPercent` is `≤ 0`, `MaxTotalRiskPercent` is `≤ 0`, or required broker/account data is unavailable → block/`CRITICAL` per §2.5; never fall back to a fixed lot.
+
+**After fill (`AutoTrading = true`):** record actual broker `fill_price` and actual filled volume (a partial IOC fill uses the actual volume; never re-send the remainder). Compute `ActualLossPerLot` = account-currency loss for `1.0` lot from `fill_price` to the structural `SL` using `OrderCalcProfit()` for the trade side; `ActualRiskMoney = ActualLossPerLot × actual filled lot`; `ActualRiskPercent = ActualRiskMoney / AccountBalance × 100`. Record/log/display this actual risk; if the calculation fails → log `CRITICAL` and never invent a value. Pre-order lot sizing uses `risk_entry`, so a fill at or better than `risk_entry` stays within `MaxRiskPercent`. A fill worse than `risk_entry` is slippage beyond the fixed allowance: when `Risk Bypass = false`, §5.4 immediately closes the position at market, logs the failure, and on confirmed closure the linked forecast immediately becomes `Retired` (`reason=trade_closed`, §5.3); when `Risk Bypass = true`, the position stays open with actual risk recorded from `fill_price`. After a §5.7 protective SL move, current open risk uses the current broker protective SL as defined in gate 7. Never hide actual risk or assume planned risk.
+
+**When `Risk Bypass = true`:** skip the §4.7 `reward_risk` block and all balance/quality/min-lot-risk/margin/total-risk/cost-viability gates; use the valid broker minimum lot (`SYMBOL_VOLUME_MIN`, step-aligned). Structural Entry/SL validity, broker volume/order validity and AutoTrading (`true`) still apply. After fill, still record `fill_price` and compute/report actual risk (reporting only, no block). If `AutoTrading = false`, compute and display the forecast and planned lot only — never place an order.
+
+- Log lot decisions on change only, one line using these field formats (placeholders only; compute values from the formulas above):
+  - Ready (pre-order): `Lot TF=<tf> status=ready dir=<Bullish|Bearish> entry=<entry_price> risk_entry=<risk_entry> sl=<sl> qf=<quality_factor> raw=<raw_lot> final=<final_lot> planned_risk=<pct>% max_risk=<pct>%`
+  - Filled: `Lot TF=<tf> status=filled dir=<Bullish|Bearish> fill=<fill_price> final=<final_lot> actual_risk=<pct>% max_risk=<pct>%`
+  - Blocked: `Lot TF=<tf> status=blocked dir=<Bullish|Bearish> reason=<min_lot_risk|risk_calc_failed|insufficient_margin|total_risk_limit|cost_risk> final=<final_lot> planned_risk=<pct>% max_risk=<pct>%`
+  - Bypass: `Lot TF=<tf> status=bypass dir=<Bullish|Bearish> final=<final_lot>`
+  - Clamp: `Lot TF=<tf> status=ready dir=<Bullish|Bearish> final=<final_lot> clamp=min_lot planned_risk=<pct>% max_risk=<pct>%`
+- HUD/panel (when the panel exists): before fill show `Lot: <final_lot> | Planned Risk: <pct>% (max <pct>%) | QF <quality_factor>`; after fill show `Lot: <final_lot> | Actual Risk: <pct>% | Entry: <fill_price> | QF <quality_factor>`; when blocked show `Lot: Blocked — <reason>`. Compute every field from the formulas above.
+
+### 4.9 Timeframe isolation & boundaries
+
+- Each timeframe keeps its own active forecast, invalidation, TP history, extension count, learned lifespan (`N` or `unlearned`) and event history; forecast lifecycle and signal values use only its own closed bars and §2/§3 values. Entry/SL/lot gates in §4.7–4.8 may also read the live quote, spread, account/broker data, post-fill `fill_price` and the read-only total open-risk sum; never another timeframe's forecast or direction. No cross-timeframe forecast, no higher-timeframe veto; same rules on M5, M15 and M30.
+- The only cross-timeframe input is the read-only total open-risk sum in §4.8 (across Unibot trades on this symbol/timeframes); it can only block an order, never change forecast direction, TP or lifespan.
+- §4 defines forecast lifecycle, entry/Stop-Loss, risk-based lot sizing and pre-order risk gates only. It does not alter §2 Direction/Quality/Pace or §3 events; order handling and execution are defined in §5. The forecast invalidation level is a failure boundary, not automatically the order Stop-Loss.
+- Cost viability is checked in §4.8; it may block an order but never widen or move the seed/current TP. Live position management, market-entry execution and terminal synchronization are defined in §5; the forecast structural SL is fixed, while execution-only protective SL tightening is defined in §5.7. Pre-order risk uses `risk_entry` and post-fill actual risk uses `fill_price`; fills worse than the fixed slippage allowance, rejection, closure, logging and recovery are defined in §5 — never hide actual risk.
+
+## §5 Execution & Order Management
+
+Ref: spec file → Fixed Requirements → **Trading**; uses `Unibot spec details.md` → §1 Symbol Info, §4 Forecast Engine. Used by: live trading only.
+
+Scope: turns an `Active` §4 forecast plus its §4.7–§4.8 Entry/SL/lot plan into native MT5 execution and keeps the forecast and its linked trade synchronized. Baseline entry is **market order only** — no limit orders, no averaging, no re-entry. Each forecast owns at most one linked position. Forecast lifecycle and closed-bar analysis stay per timeframe; execution never mixes timeframes. `AutoTrading = false` disables every outgoing order operation (no entry, TP modification, protective SL modification or close); the forecast/plan is display only. Existing broker SL/TP on any already-open position remain, and broker TP/SL closes of a linked position still sync the forecast per §5.3; when `AutoTrading` is re-enabled, tagged links resume outgoing §5 synchronization (current TP sync, §5.7 protective SL tightening and any pending terminal close).
+
+### 5.1 Ownership, preconditions & single entry attempt
+
+- **Ownership tag:** fixed internal magic number plus order comment `UNIBOT;<TF>;<confirmation_bar_time>`. Unibot manages only its own tagged positions/orders on `_Symbol`; never modify or close unrelated orders. The tag links a trade to its own timeframe forecast only.
+- **Preconditions for the one entry attempt:**
+  - `AutoTrading = true`;
+  - §1 Market State is `Open` at the first live quote;
+  - forecast is `Active` and the §4.7 Entry/SL plan is structurally valid (including `Risk Bypass` structural checks);
+  - §4.8 lot result is ready with all required gates passed (or `Risk Bypass = true`);
+  - no linked position exists for this forecast and no other linked Unibot position is active on this timeframe.
+- The market entry is attempted **once**, immediately at the first live quote after the confirmation bar closes, for `FinalLot` with fixed structural §4.7 `SL` and current forecast `TP`. Never retry on a later bar, never chase price, never add to the position.
+- If any precondition fails, or the order is rejected/not filled, log once and place no trade for that forecast. The forecast still follows its own §4 closed-bar lifecycle; no pending order is created.
+
+### 5.2 Market entry & accepted fill tolerance
+
+- **Order request:** market Buy at Ask / Sell at Bid; volume `FinalLot`; SL = fixed structural §4.7 SL; TP = current forecast TP.
+- **Deviation:** from §4.8 `slippage allowance`, `slippage_points = max(1, floor(slippage allowance / SYMBOL_POINT))`, passed as the order's maximum price deviation. If `SYMBOL_POINT ≤ 0` or related broker data is unavailable/`≤ 0` per §4.8 → block/`CRITICAL` per §2.5, no order.
+- **Filling mode:** choose only a broker-supported mode from `SYMBOL_FILLING_MODE`: prefer `ORDER_FILLING_FOK`, else `ORDER_FILLING_IOC`. If neither is supported → block (`reason=filling_mode_unavailable`), log, no order. Never send an unsupported filling mode or guess one.
+- **Accepted fills (exact fill equality is never required):**
+  - fill at `entry_price` or favorable, OR
+  - adverse fill within the fixed allowance: Bullish `fill_price ≤ risk_entry`; Bearish `fill_price ≥ risk_entry` (`risk_entry` per §4.8).
+  Accept automatically without rejecting or re-quoting merely because price moved slightly. Record actual `fill_price` and actual filled volume; compute actual risk per §4.8; attach/verify the fixed structural SL and current TP on the filled position.
+- **Fill outside breakout side:** if an actual fill is no longer on the breakout side (Bullish `fill_price ≤ candidate high`; Bearish `fill_price ≥ candidate low`), the structural entry is invalid: immediately close the position at market per §5.4 and log `entry_invalid_fill`. This applies even when `Risk Bypass = true`.
+- **Partial fill (IOC):** accept the actual filled volume; an unfilled remainder is canceled and never re-sent; actual risk uses the actual filled volume; SL/TP apply to the filled position.
+- **Missing SL/TP after fill:** set the fixed structural SL and current TP immediately. If setting either is rejected, retry per §5.4 while the position remains open; if the fixed structural SL still cannot be set → close the position at market per §5.4 and log `sl_set_failed`; never leave a linked position without fixed structural SL. After entry, only §5.7 may tighten the broker protective SL.
+- **Rejected or unfilled entry:** log the broker retcode/reason once; no retry and no later entry for this forecast. The forecast remains `Active` and follows its closed-bar lifecycle.
+
+### 5.3 Forecast ↔ trade synchronization
+
+**Bidirectional sync meaning:** the linked trade follows the forecast for Entry, initial structural SL, current TP and every TP extension, and terminal forecast closure; its broker protective SL may only additionally tighten per §5.7 without changing the forecast. The forecast follows the linked trade for any closure: TP fill → `Completed (tp_hit)`; SL fill (structural or §5.7 protective) → `Failed (sl_hit)`; any other closure while the forecast is still `Active` → `Retired (trade_closed)`.
+
+- **While forecast `Active` — TP sync and §5.7 protective SL only:** on each successful §4.3 TP extension, modify the linked open position's TP to the new current TP immediately. Entry and the forecast structural SL never change; the linked position's broker SL changes only by the §5.7 protective ladder after the TP extension is broker-confirmed, never by any other trail/move; never recompute/reset `N`. If TP modification fails (temporary broker error, freeze/stops check), keep the old TP and current SL, log on change and retry on each subsequent live tick while the forecast stays `Active`; never assume a modification succeeded. If no linked position exists, ignore.
+- **Terminal forecast → linked trade:** any forecast terminal state (`Completed`, `Failed`, `Retired`) clears any linked pending order (none exist in the market-only baseline) and closes any linked open position at market:
+  - `Completed`: the trade is normally already closed by TP; if still open, close at market.
+  - `Failed (reason=sl_hit)`: the trade is already closed by SL; no duplicate close.
+  - `Failed (reason=invalidation_break)`: close any still-open linked position at market.
+  - `Retired (reason=stall|lifespan_end|new_confirmed)`: close any linked open position at market. `lifespan_end` is evaluated at the close of bar `N` when `N` is learned and closes on the next live quote; when `N` is `unlearned`, no lifespan-end close occurs.
+  - `Retired (reason=trade_closed)`: the trade is already closed; no duplicate close.
+  - Close with market order and `slippage_points`. If the close is rejected/fails (broker error, freeze level, market closed, terminal trading disabled), retry on each live quote when Market State is `Open` until the broker confirms the position closed; never assume it closed; the current broker SL (structural or §5.7 protective) remains active; log error on change.
+- **Trade event → forecast (immediate):**
+  - linked position closed by broker TP (any time, including intrabar) → if forecast still `Active`, immediately `Completed` (`reason=tp_hit`); log once; never process that forecast again on closed bars. An already-terminal forecast keeps its terminal status.
+  - linked position closed by broker SL (any time, including intrabar; structural or §5.7 protective SL) → if forecast still `Active`, immediately `Failed` (`reason=sl_hit`); log once; never process that forecast again on closed bars. An already-terminal forecast keeps its terminal status.
+  - linked position closed for any other reason while forecast still `Active` (manual user close, stop-out, broker, or mandatory safety close `entry_invalid_fill` / `sl_set_failed` / `excess_slippage`): immediately `Retired` (`reason=trade_closed`), log once, clear link; no re-entry for that forecast. If forecast was already terminal, it keeps its terminal status.
+- **Lifespan clock:** learned `N` counts closed bars from confirmation close (§4.1) and is the only duration clock. Order placement/fill never starts another timer or resets `N`; TP extensions never reset `N`. If `N` is `unlearned`, there is no N-bar expiry for forecast or trade; the forecast still ends by TP hit, SL hit, invalidation, stall or new confirmed event.
+- **Opening-bar rule:** a forecast opens at the close of its confirmation bar; that confirmation bar is its opening bar and the forecast cannot become terminal on it (§4.1; evaluation begins on the next closed bar, and no linked trade exists yet for that forecast). A linked trade's opening bar is the bar containing its entry fill. Unibot never sends a voluntary strategy close for that trade on its opening bar; a closed-bar forecast decision at the close of the trade's opening bar executes its close order on the first live quote after that bar closes (the next bar), never within the opening bar. Only closures that are not voluntary strategy actions — broker SL/TP fills, broker stop-out, external/manual user close, and mandatory safety closes (`entry_invalid_fill`, `sl_set_failed`, `excess_slippage`) — can close the trade on its opening bar; unavoidable protection/market events still sync the forecast immediately per §5.3.
+- **Order-close bar lock:** when a linked position of a timeframe closes for any reason, record its closing bar `B` (bar open time of the live bar when the close is observed/executed). No new forecast may open on or for bar `B` on that timeframe: any §3 `Confirmed` event whose forecast opening/entry processing would occur on bar `B` is logged `skipped` (`reason=order_close_bar_lock`) and opens no forecast or trade. If a linked position is still open at a confirmation close and is required to close at the next live quote (terminal/retiring old forecast with `AutoTrading = true`), the same lock suppresses opening the new forecast from that event at confirmation close, because that close defines the order-closing bar; log `skipped` and open no forecast. Processing on a later bar may open normally once no close is pending and its closing bar has passed. The lock is per timeframe; other timeframes are unaffected.
+- **Same-bar handover:** if a new §3 `Confirmed` retires the old forecast while its linked position is still open, the old forecast retires and the old position closes first at the next live quote; no new forecast opens from that confirmed event (logged skipped, `order_close_bar_lock`) and no new entry is attempted. If the old forecast has no open linked position, open the new forecast normally at confirmation close, subject to any earlier closing-bar lock. When both a close and a new entry could otherwise occur on the same bar, close the old position first and never hold two positions on one timeframe.
+
+### 5.4 Adverse-slippage guard, retries & ownership recovery
+
+- **Entry fill worse than `risk_entry` (beyond fixed allowance):**
+  - `Risk Bypass = false`: immediately close the filled position at market with `slippage_points`; log it per §5.5 (`reason=excess_slippage`) with `fill_price` and actual risk; never leave it open. Once the broker confirms the position closed, any still-`Active` linked forecast immediately becomes `Retired` (`reason=trade_closed`, §5.3) and is not re-entered; until confirmed, keep retrying the close and do not assume it closed. If this close fails, retry on each live quote while Market State is `Open` until closed; the structural SL remains attached.
+  - `Risk Bypass = true`: keep the position (risk gates are bypassed); record/display actual risk from `fill_price`; log the bypassed adverse fill. Never silently treat it as equal to planned risk.
+- **Retry discipline:** entry orders are never retried or sent twice. TP modification, protective SL modification (§5.7) and mandatory safety/terminal/adverse-slippage closes are idempotent and retried on live quotes until the broker confirms the result; log each distinct error on change only, never spam every tick; never invent a different price/lot/ticket to force a result.
+- **Broker constraints:** respect `SYMBOL_TRADE_STOPS_LEVEL`, `SYMBOL_TRADE_FREEZE_LEVEL` and broker order validity on modifications/closes; if a requested change is rejected by a broker constraint, keep the current valid TP/SL and retry per the rules above; never widen TP or shift SL to fit.
+- **Restart/reinit recovery:** identify Unibot positions by `_Symbol` + ownership tag (`UNIBOT;<TF>;<confirmation_bar_time>`). Relink them to the matching forecast timeframe/confirmation bar; recover the broker's current SL as the trade protective SL, preserve it monotonically and never reset it to the forecast structural SL or loosen it (§5.7); never adopt unrelated positions. If a tagged position cannot be matched or required broker data is unavailable → log `CRITICAL` per §2.5 and never invent a link, fill or risk value.
+- **Missing position / unknown close:** if a linked position no longer exists and no TP/SL close event was observed, treat the trade as closed for an unknown reason: clear the link; if its forecast is still `Active`, immediately set it `Retired` (`reason=trade_closed`), log once; an already-terminal forecast keeps its terminal status; never reopen or re-enter.
+
+### 5.5 Logging & HUD
+
+- Log execution events on change only, one line, placeholders only (values from the formulas above):
+  - Entry filled: `Order TF=<tf> status=filled dir=<Bullish|Bearish> tag=<confirmation_bar_time> entry=<entry_price> fill=<fill_price> sl=<sl> tp=<tp> lot=<filled_lot> dev=<slippage_points>p actual_risk=<pct>%`
+  - Entry rejected: `Order TF=<tf> status=rejected dir=<Bullish|Bearish> reason=<filling_mode_unavailable|market_closed|<broker_retcode>> entry=<entry_price>`
+  - TP sync: `Order TF=<tf> status=tp_updated tp=<tp>`
+  - SL moved: `Order TF=<tf> status=sl_moved ext=<n> stage=<min_profit|tp_milestone> prev_sl=<old_sl> sl=<current_sl>`
+  - Closed: `Order TF=<tf> status=closed dir=<Bullish|Bearish> reason=<tp_hit|sl_hit|forecast_completed|forecast_failed|forecast_retired|entry_invalid_fill|sl_set_failed|excess_slippage> sl_kind=<structural|min_profit|tp_milestone> fill=<fill_price> actual_risk=<pct>%` (`sl_kind` is the protective SL in force at closure; on `reason=sl_hit` it is the SL kind that was hit)
+- HUD/panel (when the panel exists): when a linked trade exists show `Trade: Open #<ticket> | <filled_lot> @ <fill_price> | TP <tp> | SL <current_sl>` (append `(struct <structural_sl>)` when current SL has moved; append `| AutoTrading Off` if `AutoTrading = false`); when no linked trade exists and `AutoTrading = false` show `Trade: Off`; when a close/modify is pending show `Trade: Working`; never show a trade as closed or an SL modification as done until broker confirmation, and never duplicate the forecast status lines in §4.6.
+- Missing execution data/broker error → log with symbol, timeframe, component, required/available value and broker retcode/`GetLastError()`; data/buffer failures follow §2.5 `CRITICAL`; never fabricate a fill, order ticket or risk value.
+
+### 5.6 Boundaries
+
+- Baseline execution is market entry only: no limit/pending orders, no averaging, no re-entry for the same forecast, and no free-form trailing SL. Forecast structural SL anchors the trade; execution-only protective SL may only tighten per §5.7. Forecast entry, structural SL and `N` stay fixed; forecast TP changes only by §4.3 extensions, and §5.7 tightens only the broker protective SL.
+- Forecast and order are linked bidirectionally only as defined here: the linked trade follows forecast Entry, initial structural SL, current TP/TP extensions and terminal forecast closure (plus execution-only §5.7 broker SL tightening that never changes the forecast); the forecast follows any linked-trade closure — broker TP fill → `Completed (tp_hit)`, broker SL fill (structural or protective) → `Failed (sl_hit)`, any other closure (manual/user, stop-out, broker, mandatory safety close, unknown close) → `Retired (trade_closed)`. No voluntary close or forecast retirement occurs on the opening bar, and no new forecast opens on an order-closing bar (§5.3). Forecast lifecycle remains closed-bar based except these immediate execution events.
+- Execution never changes §2 Direction/Quality/Pace or §3 events, never crosses timeframes except the read-only §4.8 total open-risk sum, and never creates an order when `AutoTrading = false`. Any change to execution rules, the §5.7 protective-SL ladder/input, or limit orders requires an explicit spec change.
+
+### 5.7 Execution-only profit protection (`TrailStop`)
+
+Ref: spec file → Fixed Requirements → Trading; uses §4 Forecast Engine and §5.1–§5.6. Scope: optional broker-side protective SL tightening for the linked open position only. It never changes the forecast record, direction, invalidation, TP/TP extensions, structural SL, lifespan `N` or elapsed bars. The forecast structural SL remains the original §4.7 value; the trade stores a separate protective `current_SL` on the broker position. No independent ATR/tick trailing calculation is performed: protective SL changes are driven only by successful §4.3 TP-extension events (already computed from closed bars). If any broker SL (structural or moved) is hit, §5.3 still immediately sets the active forecast to `Failed` (`reason=sl_hit`); execution logs `sl_kind` to distinguish the structural SL from protective stages.
+
+- **Input:** `TrailStop` (`bool`, default `false`; fixed execution input, not an indicator parameter). `false` = no protective SL movement; the current broker SL is left unchanged (structural if never moved). `true` = enable the extension ladder below while `AutoTrading = true`, the forecast is `Active` and the linked position is open.
+- **Ladder** (`n` = successful TP extensions; `TP1` = TP after extension 1, `TP2` after extension 2, etc.; `entry_spread = Ask − Bid` recorded at the first live entry quote per §4.7; `fill_price` = actual broker filled entry price; `commission_price` = the §4.8 `commission` price distance per `1.0` lot; `swap_cost` = the §4.8 signed `swap` price distance for the forecast side recorded for the entry plan, positive cost / negative credit):
+  - `n = 0`: no move; structural SL.
+  - `n = 1`: ladder armed; no SL move yet (first move is at `n = 2`).
+  - `n = 2`: minimum-profit floor uses the actual fill price so an adverse fill within the allowed slippage does not shrink or break the locked profit: Bullish `fill_price + entry_spread + commission_price + swap_cost`; Bearish `fill_price − entry_spread − commission_price − swap_cost` (`stage=min_profit`).
+  - `n ≥ 3`: floor = `TP[n − 2]` (extension 3 → `TP1`, extension 4 → `TP2`, extension 5 → `TP3`, …; `stage=tp_milestone`). The `n = 2` minimum-profit floor remains in force.
+  - Effective candidate SL is the tightest of `current_SL` and every earned floor: Bullish = maximum, Bearish = minimum. It must strictly tighten (`new > current_SL` Bullish; `new < current_SL` Bearish); never loosen or reset, and send no modification when the tightest floor is not strictly tighter than `current_SL`.
+- **Order of operations:** advance a ladder stage only after the linked position's broker TP has been successfully modified to the forecast's current TP for that extension (§5.3). If TP modification is pending/failed, keep the old TP and old SL and retry TP first; do not advance protective SL on an unconfirmed TP extension. Once TP is confirmed, compute and attempt the latest applicable protective SL; if multiple extensions occurred before TP confirmation, apply all earned floors in one tighten.
+- **Broker validity & deferral:** the new SL must be strictly tighter, on the protective side of the live market (Bullish below Bid by the required distance; Bearish above Ask by the required distance), stay on the protective side of current TP (Bullish `SL < current TP`; Bearish `SL > current TP`), and respect `SYMBOL_TRADE_STOPS_LEVEL`, `SYMBOL_TRADE_FREEZE_LEVEL` and broker validation. If a floor is not yet broker-valid (for example, the TP milestone is not yet reached by price), keep the current valid SL, leave the floor pending, and retry on each live quote while eligible; never force it, widen SL or shift it to fit. If modification fails, keep the old SL, log the error on change and retry per §5.4; never assume success.
+- **`AutoTrading = false`:** no protective SL modification; existing broker SL remains. When re-enabled, first sync the linked trade's TP to the forecast's current TP per §5.3; after the TP is broker-confirmed, compute the latest applicable ladder stage (including every extension that occurred while disabled) from the broker's actual `current_SL` and the forecast's extension count, and apply only a strictly tighter broker-valid level; never reset to structural SL.
+- **Restart/recovery:** recover `current_SL` from the broker position, relink the matching forecast and sync its current TP per §5.3; once TP is broker-confirmed, compute the latest applicable ladder stage from the matching forecast's extension count; preserve `current_SL` monotonically and never overwrite a moved SL with structural SL. Missing/invalid data → `CRITICAL` per §2.5; never fabricate an SL or stage.
+- **Missing data:** if `entry_spread`, commission conversion, swap cost, tick/point or broker stop data required for a floor is unavailable/invalid → log `CRITICAL` per §2.5, keep the current valid SL and never invent a floor; retry only when data becomes available. For some stages no move is required if the existing `current_SL` is already tighter.
+- **Risk accounting:** the §4.8 total open-risk gate values each existing open trade with actual filled volume and its current broker protective SL: per-trade open risk = `max(0, account-currency loss for actual volume from fill_price to current_SL)`. A locked-profit position contributes `0`, never a negative offset to other trades' risk. Keep forecast structural SL and trade current SL separately for display/logs.
+- **Logs/HUD:** log on broker-confirmed change only per §5.5 (`status=sl_moved`; `stage` names the floor that produced the applied tighter SL: `min_profit` or `tp_milestone`). The closed log always reports `sl_kind` per §5.5 (`structural`, `min_profit` or `tp_milestone`; on `reason=sl_hit` the SL kind that was hit). Forecast logs and §4.7 EntrySL logs continue to show the fixed structural SL. HUD shows the trade's current protective SL separately from the forecast structural SL; never show an unconfirmed modification as completed.
